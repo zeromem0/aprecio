@@ -67,6 +67,14 @@ The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one pa
     now and then is still read.
   - Modbus RTU, RS485 (A and B wires), CAN (H and L), I2C (SCL), LIN, PWM, each with details on
     AUTO.
+  - **One wire at a time.** The DST-210 and the DSO-510 are single-channel scopes, so a bus that
+    needs two or more wires together is only recognised wire by wire: a CAN wire is told as CAN_H
+    or CAN_L by its levels against ground, with its bit rate and a check for bit stuffing, but H
+    and L are not seen together and frames (ID, data, CRC) are not decoded; on I2C, SCL is found
+    with its clock, not the traffic. The input is sampled at 1.25 MS/s at most: CAN at 125–250
+    kbit/s is fine, 500 kbit/s marginal, 1 Mbit/s too fast. CAN was checked on recorded captures
+    (125 kbit/s), not yet on a live bus. AprecID tells which wire is in the hand and roughly how
+    fast it runs; it does not replace a bus adapter or a logic analyser.
   - **Hands-off** (Settings): the line is watched and recognised again when it changes, with a
     beep at each result.
 - **RS232 Tester** (and **9600 8N1**, the tester held at that speed and frame):
