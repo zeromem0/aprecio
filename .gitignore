@@ -1,0 +1,45 @@
+# Published: the sources of the tester (both units), the scripts the README
+# uses, the poster and the demo, and in bin/ only files that go on a unit as
+# they are and have run on one: the DST-210's update file (the FNIRSI
+# application V0.1.0 as FNIRSI publishes it, with the tester) and the
+# DSO-510's on its own. The tester alone (bin/APRE-*_v*.bin, as
+# tools/release.py writes it) stays local. Everything else stays local: the FNIRSI firmware and
+# what is made from it (fw/, update/, usb/, releases/), the test builds that
+# run over SWD and their tools, the Spectrum, notes.
+/*
+!/.gitignore
+!/README.md
+!/platformio.ini
+!/src/
+!/tools/
+!/bin/
+/bin/*
+!/bin/DST210_V*_APRE-210_v*.bin
+!/bin/APRE-510_v*s_solo.bin
+!/docs/
+
+/src/*
+!/src/app/
+!/src/boot/
+!/src/hw/
+/src/hw/*
+!/src/hw/Lcd.cpp
+!/src/hw/Lcd.h
+!/src/hw/Probe.cpp
+!/src/hw/Probe.h
+# built without them (NO_USB_SENDER)
+/src/app/TtlApp.*
+/src/app/Export.cpp
+
+/tools/*
+!/tools/210/
+!/tools/510/
+/tools/210/*
+/tools/510/*
+!/tools/210/make_update.py
+!/tools/510/make_update.py
+
+/docs/*
+!/docs/poster.png
+!/docs/demo.gif
+!/docs/demo.mp4
