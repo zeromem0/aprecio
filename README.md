@@ -24,14 +24,11 @@ multimeter as a bench meter does.
 APRE-210 runs **next to the FNIRSI firmware**, which stays as it is. Held at power-on, RUN starts
 APRE-210. Without it, the unit starts the FNIRSI firmware as before.
 
-![APRE-210 v0.70 on the DMM theme: the menu and the mascot, Settings, AprecID on an RS232 sensor line, the tester, the Logger, AprecID on a PWM, the scope, the DMM on VDC, VAC, Hz and temperature, Wave Raid](docs/demo.gif)
+![APRE-210 v0.88 on the DMM theme: the menu and the mascot, AprecID on an RS232 sensor line, the tester, the Logger, Settings with the generator turned on, AprecID and the scope on it, the DMM on VDC, VAC, Hz and temperature, Wave Raid](docs/demo.gif)
 
 The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one page:
 
 ![The screens of APRE-210 v0.88](docs/poster.png)
-
-The video is of version 0.70: since then the scope has its own place in the menu, with zero volts marked
-and its measurements on the screen (as on the poster), and there is a signal generator in Settings.
 
 > **Note:** this is [APRE-210](https://github.com/zeromem0/apre-210) and
 > [APRE-510](https://github.com/zeromem0/apre-510) in one source, from version 0.50 on: what is
