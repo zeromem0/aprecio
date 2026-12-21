@@ -15,25 +15,32 @@ namespace Menu {
 // (the multimeter and the scope input, Logger.h) in its place, and the game
 // (Game.h). Third, the tester set to 9600 8N1 and held there (L), nothing
 // learnt: the speed and frame most lines use, read without learning.
-const int8_t ITEM_INSP   = 0;
-const int8_t ITEM_TESTER = 1;
-const int8_t ITEM_LOCK   = 2;
-const int8_t ITEM_LOG    = 3;
-#ifdef DMM_APP
-const int8_t ITEM_DMM    = 4;   // the multimeter (MeterView.h, DST-210)
-const int8_t ITEM_GAME   = 5;
-const int8_t ITEM_SET    = 6;
-#else
-const int8_t ITEM_DMM    = -1;
-const int8_t ITEM_GAME   = 4;
-const int8_t ITEM_SET    = 5;
+// The scope (Scope.h, SCOPE_VIEW) and the multimeter (MeterView.h, DMM_APP)
+// where the build has them.
+enum : int8_t {
+    ITEM_INSP, ITEM_TESTER, ITEM_LOCK,
+#ifdef SCOPE_VIEW
+    ITEM_SCOPE,
 #endif
+    ITEM_LOG,
+#ifdef DMM_APP
+    ITEM_DMM,
+#endif
+    ITEM_GAME, ITEM_SET,
+#ifndef SCOPE_VIEW
+    ITEM_SCOPE = -1,
+#endif
+#ifndef DMM_APP
+    ITEM_DMM = -1
+#endif
+};
 #else
 const int8_t ITEM_TESTER = 0;
 const int8_t ITEM_INSP   = 1;
 const int8_t ITEM_TTL    = 2;
 const int8_t ITEM_SET    = 3;
 const int8_t ITEM_LOG    = -1;  // no room for a fifth
+const int8_t ITEM_SCOPE  = -1;
 const int8_t ITEM_DMM    = -1;
 const int8_t ITEM_GAME   = -1;
 const int8_t ITEM_LOCK   = -1;

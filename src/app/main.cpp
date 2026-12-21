@@ -59,6 +59,7 @@
 #include "Beep.h"
 #include "Link.h"
 #include "CalOut.h"
+#include "Gen.h"
 #include "Meter.h"
 
 // The power key and the power hold: the DST-210's PA6 and PA3 (and PB12, the
@@ -84,6 +85,7 @@ Lcd tft;
 #define APP_LOG     6       // the meter and the scope input over a minute (Logger.cpp)
 #define APP_GAME    7       // Wave Raid (Game.cpp)
 #define APP_DMM     8       // the multimeter (MeterView.cpp, DMM_APP)
+#define APP_SCOPE   9       // the scope (Scope.cpp, SCOPE_VIEW); "logger", view "scope" to the page
 static uint8_t app = APP_MENU;
 
 #define SCREEN_WIDTH  320
@@ -307,6 +309,13 @@ static const uint16_t* demoBlock(uint16_t& n, uint32_t sampleHz) {
 }
 #endif
 
+// The byte count, right against its unit.
+static void printBytes(uint32_t n) {
+    char b[16];
+    snprintf(b, sizeof(b), "%7lu B", (unsigned long)n);
+    tft.print(b);
+}
+
 static void updateStatusBar() {
     Rs232::Stats st = Rs232::stats();
     tft.fillRect(0, 0, SCREEN_WIDTH, Theme::BAR_H, TH.bar);
@@ -323,12 +332,12 @@ static void updateStatusBar() {
     tft.print(Frontend::couplingDC() ? " DC" : " AC");
 
     tft.setCursor(110, Theme::BAR_TEXT_Y);
-    if (speedMode == SPEED_AUTO) tft.print("A ");
-    if (speedMode == SPEED_LOCK) tft.print("L ");
-    if (st.locked && st.baud) {
+    tft.print(speedMode == SPEED_AUTO ? "A " : speedMode == SPEED_LOCK ? "L " : "  ");
+    if (st.locked && st.baud) {             // the speed right against the frame, which stays put
         Rs232::Format f = Rs232::format();
-        tft.print(st.baud);
-        tft.print(' ');
+        char b[12];
+        snprintf(b, sizeof(b), "%6lu ", (unsigned long)st.baud);
+        tft.print(b);
         tft.print(f.dataBits);
         tft.print(f.parity);
         tft.print(f.stopBits);
@@ -341,8 +350,7 @@ static void updateStatusBar() {
     tft.print(Rs232::inverted() ? "RS232" : "TTL");
 
     tft.setCursor(240, Theme::BAR_TEXT_Y);
-    tft.print(st.bytes);
-    tft.print(" B");
+    printBytes(st.bytes);
 }
 
 // The byte count moves all the time, the rest of the bar hardly ever, so the
@@ -351,8 +359,7 @@ static void updateByteCount() {
     tft.setTextSize(1);
     tft.setTextColor(TH.barText, TH.bar);
     tft.setCursor(240, Theme::BAR_TEXT_Y);
-    tft.print(Rs232::stats().bytes);
-    tft.print(" B  ");
+    printBytes(Rs232::stats().bytes);
 }
 
 static void refreshStatusBar() {
@@ -841,6 +848,24 @@ static void logLeave(bool keepMeter) {
     Acq::pause();                       // nothing is read in the menu
 }
 
+#ifdef SCOPE_VIEW
+// The scope has the converter to itself as well. It keeps its range from one
+// time to the next; from the Logger it takes the one found there.
+static uint8_t scopeRange = 0xFF;       // 0xFF: none yet, the tester's
+static void scopeEnter() {
+    logRange = Frontend::range();
+    if (scopeRange != 0xFF) Frontend::setRange(scopeRange);
+    Scope::begin(tft);
+}
+static void scopeLeave() {
+    Scope::end();
+    scopeRange = Frontend::range();
+    Frontend::setRange(logRange);
+    inspRestore();
+    Acq::pause();
+}
+#endif
+
 // The tester set up on what the inspector found: its range and line type
 // as they are, AUTO at the rate the line was read at. Always AUTO, also for
 // 9600 and 19200 8N1: fixed there, a line that then changed its speed was
@@ -876,14 +901,22 @@ static void dmmEnter() {
 #endif
 
 // What each app gives back when it is left: the converter, the range, the
-// meter (kept on from the Logger to the DMM and back). Menu, Settings, the
-// game take nothing.
+// meter (kept on round the Logger, the scope and the DMM; from the menu the
+// scope does not turn it on). Menu, Settings, the game take nothing.
 static void leaveApp(uint8_t a, uint8_t to) {
-    bool meterOn = to == APP_LOG || to == APP_DMM;
+    bool meterOn = to == APP_LOG || to == APP_DMM || to == APP_SCOPE;
     switch (a) {
         case APP_TESTER: testerLeave(); break;
         case APP_INSP:   inspLeave(); break;
-        case APP_LOG:    logLeave(meterOn); break;
+        case APP_LOG:
+#ifdef SCOPE_VIEW
+            if (to == APP_SCOPE) scopeRange = Frontend::range();
+#endif
+            logLeave(meterOn);
+            break;
+#ifdef SCOPE_VIEW
+        case APP_SCOPE:  scopeLeave(); if (!meterOn) Meter::end(); break;
+#endif
 #ifdef DMM_APP
         case APP_DMM:    if (!meterOn) Meter::end(); break;
 #endif
@@ -900,6 +933,9 @@ static void enterApp(uint8_t a) {
         case APP_TESTER: testerEnter(); break;
         case APP_INSP:   inspEnter(); break;
         case APP_LOG:    logEnter(); break;
+#ifdef SCOPE_VIEW
+        case APP_SCOPE:  scopeEnter(); break;
+#endif
         case APP_SET:    Settings::enter(tft, bufferIndex); break;
         case APP_GAME:   Game::enter(tft); break;
 #ifdef DMM_APP
@@ -952,12 +988,12 @@ static int8_t imageCheck(uint32_t& got);   // below
 // to the page when it changes (Link::state compares), looked at ten times a
 // second; counters that move all the time are left out.
 static void stateJson(char* buf, uint16_t size) {
-    static const char* const APP[] = { "menu", "tester", "?", "sender", "settings", "insp", "logger", "game", "dmm" };
+    static const char* const APP[] = { "menu", "tester", "?", "sender", "settings", "insp", "logger", "game", "dmm", "logger" };
     static const char* const VIEW[] = { "prot", "hex", "chars", "large", "teach", "health" };
     Link::Json j(buf, size);
-    j.str("t", "state").str("app", app < 9 ? APP[app] : "?");
+    j.str("t", "state").str("app", app < 10 ? APP[app] : "?");
 #ifdef SCOPE_VIEW
-    if (app == APP_LOG && Scope::active()) j.str("view", "scope").str("run", Scope::runState());
+    if (app == APP_SCOPE) j.str("view", "scope").str("run", Scope::runState());
 #endif
     if (app == APP_TESTER) {
         const char* run = snap == SNAP_OFF ? (running ? "run" : "hold")
@@ -985,7 +1021,7 @@ static void sendState() {
     Link::state(b);
 }
 
-// "app", "to": "insp", "tester", "menu", "logger" or "dmm": the app left as
+// "app", "to": "insp", "tester", "menu", "logger", "scope" or "dmm": the app left as
 // MODE would leave it, the other opened as from the menu. Not from USB Sender
 // (the port is its own there); already there, nothing is done.
 static bool switchApp(const char* line) {
@@ -995,6 +1031,9 @@ static bool switchApp(const char* line) {
                  : !strcmp(to, "menu") ? APP_MENU : !strcmp(to, "logger") ? APP_LOG
 #ifdef DMM_APP
                  : !strcmp(to, "dmm") ? APP_DMM
+#endif
+#ifdef SCOPE_VIEW
+                 : !strcmp(to, "scope") ? APP_SCOPE
 #endif
                  : 0xFF;
     if (want == 0xFF || app == APP_TTL) return false;
@@ -1014,7 +1053,7 @@ static bool command(const char* what, const char* line) {
     if (ScopeProbe::command(what, line)) return true;
 #endif
 #ifdef SCOPE_VIEW
-    if (app == APP_LOG && Scope::command(what, line)) return true;
+    if (app == APP_SCOPE && Scope::command(what, line)) return true;
 #endif
     if (!strcmp(what, "get")) {
         char w[12] = "";
@@ -1174,6 +1213,9 @@ void setup() {
     tft.backlight(60);                  // its PWM counts from the clock
 #ifdef CAL_OUT
     CalOut::apply();                    // on the backlight's timer, or its own: after the clock
+#endif
+#ifdef NO_USB_SENDER
+    Gen::apply();                       // the generator, as Settings has it
 #endif
 #if defined(ZX) && !defined(RAM_RUN)
     if (zx) Zx::run(tft, powerOff, (uint8_t)(zx - 1));     // never returns
@@ -1360,6 +1402,7 @@ void loop() {
             }
             else if (pick == Menu::ITEM_SET)  go(APP_SET);
             else if (pick == Menu::ITEM_LOG)  go(APP_LOG);
+            else if (pick == Menu::ITEM_SCOPE) go(APP_SCOPE);
             else if (pick == Menu::ITEM_DMM)  go(APP_DMM);
             else if (pick == Menu::ITEM_GAME) go(APP_GAME);
 #ifndef NO_USB_SENDER
@@ -1395,12 +1438,31 @@ void loop() {
         case APP_LOG:
             switch (Logger::poll(tft)) {
                 case Logger::MENU: go(APP_MENU); break;
-#ifdef DMM_APP
-                case Logger::OTHER: go(APP_DMM); break;
+                case Logger::OTHER:             // MODE: Logger, scope, DMM, Logger...
+#if defined(SCOPE_VIEW)
+                    go(APP_SCOPE);
+#elif defined(DMM_APP)
+                    go(APP_DMM);
+#else
+                    go(APP_MENU);
 #endif
+                    break;
                 default: break;
             }
             break;
+#ifdef SCOPE_VIEW
+        case APP_SCOPE: {
+            uint8_t ok = Keys::press(Keys::OK);
+            if (ok == Keys::LONG) go(APP_MENU);
+#ifdef DMM_APP
+            else if (Keys::hit(Keys::MODE)) go(APP_DMM);
+#else
+            else if (Keys::hit(Keys::MODE)) go(APP_LOG);
+#endif
+            else Scope::poll(tft, ok);
+            break;
+        }
+#endif
 #ifdef DMM_APP
         case APP_DMM:
             switch (MeterView::poll(tft)) {

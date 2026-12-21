@@ -19,15 +19,15 @@
 #endif
 
 #if defined(ZX)
-#define FW_VERSION "0.70zx"     // zx_*: flash_* with the Spectrum (src/zx), local
+#define FW_VERSION "0.88zx"     // zx_*: flash_* with the Spectrum (src/zx), local
 #elif defined(SOLO)
-#define FW_VERSION "0.70s"      // solo_510: on its own, in the place of the FNIRSI application
+#define FW_VERSION "0.88s"      // solo_510: on its own, in the place of the FNIRSI application
 #elif defined(LINK_UART3)
-#define FW_VERSION "0.70w"      // c3_210: flash_210 with Link also on USART3 (apre-c3, Wi-Fi), local
+#define FW_VERSION "0.88w"      // c3_210: flash_210 with Link also on USART3 (apre-c3, Wi-Fi), local
 #elif defined(NO_USB_SENDER)
-#define FW_VERSION "0.70"       // flash_*: no USB Sender, AprecID first in the menu
+#define FW_VERSION "0.88"       // flash_*: no USB Sender, AprecID first in the menu
 #else
-#define FW_VERSION "0.70u"      // t232_*: with the USB Sender, local
+#define FW_VERSION "0.88u"      // t232_*: with the USB Sender, local
 #endif
 #define FW_DATE     __DATE__
 

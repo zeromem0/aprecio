@@ -28,7 +28,10 @@ APRE-210. Without it, the unit starts the FNIRSI firmware as before.
 
 The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one page:
 
-![The screens of APRE-210 v0.70](docs/poster.png)
+![The screens of APRE-210 v0.88](docs/poster.png)
+
+The video is of version 0.70: since then the scope has its own place in the menu, with zero volts marked
+and its measurements on the screen (as on the poster), and there is a signal generator in Settings.
 
 > **Note:** this is [APRE-210](https://github.com/zeromem0/apre-210) and
 > [APRE-510](https://github.com/zeromem0/apre-510) in one source, from version 0.50 on: what is
@@ -71,9 +74,9 @@ The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one pa
     needs two or more wires together is only recognised wire by wire: a CAN wire is told as CAN_H
     or CAN_L by its levels against ground, with its bit rate and a check for bit stuffing, but H
     and L are not seen together and frames (ID, data, CRC) are not decoded; on I2C, SCL is found
-    with its clock, not the traffic. The input is sampled at 1.25 MS/s at most: CAN at 125–250
-    kbit/s is fine, 500 kbit/s marginal, 1 Mbit/s too fast. CAN was checked on recorded captures
-    (125 kbit/s), not yet on a live bus. AprecID tells which wire is in the hand and roughly how
+    with its clock, not the traffic. AprecID measures edges at 2 MS/s: 8 samples a bit for CAN at
+    250 kbit/s, 4 at 500 kbit/s, only 2 at 1 Mbit/s, too few to trust. CAN was checked on recorded
+    captures (125 kbit/s), not yet on a live bus. AprecID tells which wire is in the hand and roughly how
     fast it runs; it does not replace a bus adapter or a logic analyser.
   - **Hands-off** (Settings): the line is watched and recognised again when it changes, with a
     beep at each result.
@@ -97,13 +100,20 @@ The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one pa
     and mean.
   - The multimeter is isolated, so it can sit in series with a load while the probe measures the
     voltage across it.
-- **Scope** (MODE in the Logger; *Logger / Osc* in the menu): waveform display from 1 µs to
-  100 ms a division, a hardware trigger (rising or falling edge, the level set by autoset), AC or
-  DC coupling, the frequency in the top bar. OK takes a **single capture** of up to 64 000
-  samples, 10 % of them before the trigger, which can then be scrolled and zoomed on the unit. On
-  the [apre page](https://zeromem0.github.io/apre/) the running captures show in the Waveform view,
-  and a single capture is fetched whole (64 000 samples in about 0.4 s), to be zoomed, measured and
-  saved as CSV.
+- **Scope** (*Oscilloscope* in the menu, or MODE from the Logger): the waveform from 1 µs to 100 ms a
+  division, 12 mV to 12.5 V a division, AC or DC coupling.
+  - A hardware trigger, on the rising or the falling edge, its level following the signal.
+  - **Autoset** finds the range, the level and the time base for two to five periods; with nothing on
+    the input it says so (*Auto*, no frequency) instead of enlarging the noise. On the DSO-510, whose
+    input is noisier, it leaves out signals under about 11 mV peak to peak.
+  - On the screen: zero volts marked, the trigger's level in volts, the frequency, and one line with
+    peak to peak, maximum, minimum and mean.
+  - OK takes a **single capture** of up to 64 000 samples, 10 % of them before the trigger, which can
+    then be scrolled and zoomed on the unit. On the [apre page](https://zeromem0.github.io/apre/) the
+    running captures show in the Waveform view, and a single capture is fetched whole (64 000 samples
+    in about 0.4 s), to be zoomed, measured and saved as CSV.
+  - It is an 8-bit scope: on a 3 V battery it read within 2 % of the unit's own multimeter on the
+    range autoset picks. For an exact DC voltage there is the DMM.
 - **DMM** (in the menu, or MODE from the scope): the multimeter as a bench meter shows it.
   - The reading large, with its 19 999 counts and its unit as a meter writes it: VDC, mVAC, ADC,
     µA, Ω, kΩ, nF, µF, Hz, kHz, °C, for every position of the knob, as the FNIRSI firmware picks it.
@@ -112,17 +122,21 @@ The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one pa
   - A bar over the range, from the middle on DC; a bolt from 30 V AC or 60 V DC.
   - Max, average and min since the knob or AC/DC last changed, each with when it came; RUN holds
     the display.
-  - The chip's true-RMS reading is the fundamental's on a fast square wave: a 1 kHz 0–3 V square
-    reads 1.41 V AC, not 1.58 V. Its frequency input counts a signal that swings around zero
+  - The chip's true-RMS bandwidth is limited: a 1 kHz sine or triangle reads right, a 1 kHz square
+    about 6 % low (1.41 V AC for 1.50 V). Its frequency input counts a signal that swings around zero
     (mains hum reads 50.0 Hz), not a small one-sided square.
 - **Wave Raid**, a game: a ship flies over a land that is a signal going by (DC, sine, pulse
   trains, UART frames, noise, triangle, ringing, PWM), named on the top bar as a scope would name
   it. Bomb the chips and aerials on the signal, shoot the glitches that fly, or let the autopilot
   fly.
+- **Generator** (a row in Settings): a fixed wave on the generator output, about 0 to 2.7 V: a sine, a
+  square or a triangle at 1 kHz, or a sine at 50 Hz. It stays on in the other apps, so the probe can
+  look at it in the scope. *Off* holds the output at 0 V. The FNIRSI generator, with its other waves
+  and settings, is in the FNIRSI firmware as before.
 - **Settings**, kept in flash: colour theme (twelve, the last one *DMM*: pale blue-grey,
   anthracite, burgundy), auto off (off, 10 or 30 minutes), hands-off, what it starts on (AprecID,
-  the menu, a demo on made-up lines, the Logger, the game or the DMM), and erasing the tester's
-  buffer.
+  the menu, a demo on made-up lines, the Logger, the game or the DMM), the generator, and erasing the
+  tester's buffer.
 - **USB:** the instrument's own USB socket is a serial port (USB CDC). The results go to the
   [apre page](https://zeromem0.github.io/apre/) in a browser, or to the apre Android app. Over the
   same port a PC can take a picture of the screen (`screen`), press the buttons (`key`), open an
@@ -149,7 +163,7 @@ OK is ENTER on the case.
 | RUN + POWER | at power-on | Starts APRE-210. POWER alone starts the FNIRSI firmware. |
 | POWER | held 2 s | Switches the unit off, from anywhere in APRE-210 |
 | OK | held | Back to the menu, from AprecID, the tester, the Logger, the scope and the DMM |
-| ▲ ▼, OK or RUN | short | Menu: AprecID, RS232 Tester, 9600 8N1, Logger / Osc, DMM, Wave Raid, Settings |
+| ▲ ▼, OK or RUN | short | Menu: AprecID, RS232 Tester, 9600 8N1, Oscilloscope, Logger, DMM, Wave Raid, Settings |
 | AUTO | held | Menu: About |
 
 In **AprecID**: RUN looks again; MODE goes through the characters in boxes, the waveform and the
@@ -177,12 +191,18 @@ In the **scope**:
 | Button | Running | Stopped (a capture on the screen) |
 |---|---|---|
 | ◄ ► | Time per division, 1 µs … 100 ms | Scroll by one division |
-| ▲ ▼ | Range (volts per division) | Zoom in / out |
+| ▲ ▼ | Volts per division | Zoom in / out |
 | RUN | Stop | Run |
 | OK short | Single capture on the next trigger | New single capture |
 | AUTO | Autoset (range, level, time base); held: rising / falling edge | — |
 | POWER short | AC / DC coupling | — |
 | MODE | The DMM | The DMM |
+
+The top bar, left to right: the state (*Trig* on an edge, *Auto* without one, *WAIT* for a single,
+*STOP*), the time and the volts of a division, the coupling, the edge and the level of the trigger,
+the frequency. The unbroken line marked *0V* is zero volts; the arrow on the right is the level.
+Along the bottom: peak to peak, maximum, minimum and mean; `>` before one means the signal goes off the
+range.
 
 In the **DMM**: OK switches AC and DC (V, mA, A); RUN holds the display; AUTO starts max, average
 and min again; MODE goes to the Logger.
@@ -191,12 +211,13 @@ In **Wave Raid**: the arrows fly; RUN fires (held, again and again); OK drops a 
 the autopilot on and off (an arrow takes over), held pauses; MODE back to the menu.
 
 In **Settings**, ▲ ▼ choose the row and ◄ ► change the value; OK, RUN or MODE save and return to
-the menu. On the Buffer row, AUTO held erases the buffer.
+the menu. The Generator row works at once, before it is saved. On the Buffer row, AUTO held erases
+the buffer.
 
 ## Installing through the FNIRSI update
 
 The ready-made update file is
-[`bin/DST210_V0.1.0_APRE-210_v0.70.bin`](bin/DST210_V0.1.0_APRE-210_v0.70.bin): the FNIRSI
+[`bin/DST210_V0.1.0_APRE-210_v0.88.bin`](bin/DST210_V0.1.0_APRE-210_v0.88.bin): the FNIRSI
 application **V0.1.0** as FNIRSI publishes it (`APP_DST-210_V0.1.0_251030.bin`, in the firmware
 `.zip` from FNIRSI), with APRE-210 after it and one word of it changed (see *Making the update
 file*). This is the file that ran on the unit above.
@@ -241,8 +262,8 @@ risk.
 
 The same sources build APRE-510 for the FNIRSI DSO-510 (`pio run -e flash_510`; the board's
 differences are under `BOARD_510`): the same menu without the DMM (the DSO-510 has no
-multimeter), with the battery under the connector and a calibration output in Settings. v0.70 runs
-on a DSO-510 next to FNIRSI V2.2.1. **Next to the FNIRSI firmware**, its update file is made from
+multimeter), with the battery under the connector and a calibration output in Settings, besides the
+generator. v0.88 runs on a DSO-510 next to FNIRSI V2.2.1. **Next to the FNIRSI firmware**, its update file is made from
 the FNIRSI application (FNIRSI publishes V2.0.5 on its website) and a build of your own
 (`pio run -e flash_510`):
 
@@ -251,9 +272,9 @@ python tools/510/make_update.py APP_DSO-510_V2.0.5_250114.bin
 ```
 
 **On its own**, in the place of the FNIRSI application:
-[`bin/APRE-510_v0.70s_solo.bin`](bin/APRE-510_v0.70s_solo.bin), ready to put on, no FNIRSI file needed. The
-unit then starts APRE-510 with the power key alone. **The FNIRSI oscilloscope and signal generator
-are gone** until an FNIRSI file goes back on (V2.0.5 from the FNIRSI website, with or without
+[`bin/APRE-510_v0.88s_solo.bin`](bin/APRE-510_v0.88s_solo.bin), ready to put on, no FNIRSI file needed;
+this is the file that ran on a DSO-510. The unit then starts APRE-510 with the power key alone. **The
+FNIRSI oscilloscope and its signal generator are gone** until an FNIRSI file goes back on (V2.0.5 from the FNIRSI website, with or without
 APRE-510 next to it). Both go on as on the DST-210 (*Installing through the FNIRSI update*), the
 drive being named *DSO-510*; neither touches the FNIRSI bootloader or the calibration page. More in
 [apre-510](https://github.com/zeromem0/apre-510).
@@ -286,7 +307,9 @@ flash is read-protected, and the only way in is the FNIRSI update.
 - **Front end:** a relay (PC4), a 74HC4051 (PE4–PE6), DC coupling on PC5 and a PWM offset on PA7,
   switched as the FNIRSI firmware does (`src/app/Frontend.cpp`).
 - **Trigger:** a comparator on PA0 (EXTI0), its threshold set by DAC2 on PA5; the frequency
-  counted by TMR2 on PA0 (`src/app/Scope.cpp`).
+  counted by TMR2 on PA0 and measured on the capture's own periods (`src/app/Scope.cpp`).
+- **Generator:** DAC1 on PA4, fed by DMA2 channel 3 from a table of 100 values, timed by TMR5
+  (`src/app/Gen.cpp`).
 - **Multimeter:** an SDIC SD7501 on an isolated side powered through PB12, on USART1 at 9600 8N1;
   the knob is read by the processor (`src/app/Meter.cpp`; the DMM's model and view in
   `src/app/Dmm.cpp` and `src/app/MeterView.cpp`).
@@ -294,4 +317,5 @@ flash is read-protected, and the only way in is the FNIRSI update.
   (`src/app/Keys.h`).
 
 Real RS232 lines have been recognised at 1200 through 115200 baud, 8N1, 8E1, 8O1 and 8N2, and
-Modbus RTU at 9600 8E1, with the verdict over USB in under 4 seconds.
+Modbus RTU at 9600 8E1, with the verdict over USB in about 3 to 4 seconds; checked again with v0.88 on
+both units.

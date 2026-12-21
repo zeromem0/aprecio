@@ -62,7 +62,16 @@ static uint32_t g_n, g_pre, g_post;         // the capture under way
 static uint32_t g_armUs, g_armMs;
 static bool     g_armed;                    // EXTI0 on
 static bool     g_auto;                     // the last capture was taken without a trigger
-static uint8_t  g_autoset;                  // steps of AUTO still to go
+// AUTO, a step per capture: the range on 10 ms/div, the edges counted there,
+// the time base walked slower until whole periods show, the range once more.
+enum { A_OFF, A_RANGE, A_COUNT, A_WALK, A_RANGE2 };
+static uint8_t  g_ap;                       // which of them
+static uint8_t  g_autoSteps;                // range steps still to go
+static uint8_t  g_autoSpan;                 // the signal's height on 10 ms/div, levels
+static bool     g_autoNone;                 // AUTO: no signal found
+static const uint8_t RANGE_REST = 5;        // the range then: 625 mV/div
+static uint8_t  g_autoOld;                  // AUTO: the time base before it, again if nothing is counted
+static const uint8_t TB_AUTO = 12;          // 10 ms/div: five periods of 50 Hz
 
 static volatile bool     g_trig, g_done;
 static volatile uint32_t g_trigAt;          // the DMA's write index when the edge came
@@ -75,6 +84,9 @@ static bool     g_have;
 static uint8_t  g_lo = 255, g_hi = 0;       // of the last capture
 
 static uint32_t g_freq, g_fMs;              // PA0 edges a second, from TMR2
+static uint32_t g_perMhz;                   // from the last capture's periods, in mHz; 0: not to be had
+static uint32_t g_rawMhz;                   // the same before it is held against the count
+static uint32_t g_trust;                    // the last one known not to be an alias; 0: none
 static bool     g_on;                       // the view is on
 static bool     g_fresh;                    // a capture taken and not yet sent as a live frame
 static uint16_t g_capId;                    // counts the stopped captures offered to the page
@@ -170,21 +182,109 @@ extern "C" void TIM7_IRQHandler(void) {
     g_done = true;
 }
 
-// The edge chosen between samples k - 1 and k, through the level.
+// The edge chosen between samples k - 1 and k, through the level. The signal
+// has to come from an eighth of its height on the other side: on a gentle
+// slope a step of noise at the level is a crossing the wrong way (a 1 kHz sine,
+// falling: 37 captures of 192 drawn on the rising side, v0.79).
 static bool crossAt(uint32_t k) {
     uint8_t a = at(k - 1), b = at(k);
-    return g_falling ? (a >= g_level && b < g_level) : (a < g_level && b >= g_level);
+    if (!(g_falling ? (a >= g_level && b < g_level) : (a < g_level && b >= g_level))) return false;
+    int16_t h = (int16_t)((g_hi - g_lo) / 8);
+    if (h < 2) h = 2;
+    for (uint32_t j = k; j-- > 0; ) {
+        int16_t v = (int16_t)at(j) - g_level;
+        if (v >= h)  return g_falling;
+        if (v <= -h) return !g_falling;
+    }
+    return true;
 }
 
 // The capture taken: where it starts, where its trigger is (the comparator's
 // edge, moved onto the crossing in the samples: the interrupt comes some
 // samples late at the fast rates).
+// The frequency from the periods in the capture, the crossings of its middle
+// placed between two samples. TMR2 counts for a quarter of a second, in steps
+// of 4 Hz: 50 Hz was 48 or 52. Not where a period has few samples, nor where
+// the count says something else (a fast signal seen slow in the samples).
+static uint32_t g_perFrom, g_perTo;         // the samples of the whole periods found, for the mean; 0, 0: none
+static void periods() {
+    g_perMhz = g_rawMhz = 0;
+    g_perFrom = g_perTo = 0;
+    int16_t h = (int16_t)((g_hi - g_lo) / 4);
+    if (h < 2) return;
+    uint8_t mid = (uint8_t)((g_lo + g_hi) / 2);
+    uint32_t first = 0, last = 0, n = 0;                // places in 1/64 of a sample
+    bool low = false;
+    for (uint32_t k = 9; k < g_len; k++) {
+        uint8_t a = at(k - 1), b = at(k);
+        if (b + h <= mid) low = true;
+        else if (low && b >= mid) {
+            low = false;
+            last = (k - 1) * 64u + (b > a && mid > a ? (uint32_t)(mid - a) * 64u / (uint32_t)(b - a) : 0);
+            if (!n++) first = last;
+        }
+    }
+    if (n < 2 || (last - first) / 64u < 8u * (n - 1)) return;
+    uint64_t f = (uint64_t)(n - 1) * g_rate * 64000u / (last - first);
+    g_rawMhz = (uint32_t)f;                             // 3.75 MHz at most (8 samples at 30 MS/s)
+    if (f >= 999900000u) return;                        // from 1 MHz on TMR2's count is fine enough (and fits the bar)
+    if (g_freq) {
+        // On a gentle slope noise crosses the comparator's level many times
+        // (DSO-510: a 1 kHz sine counted as 13 kHz), so the count is the most
+        // the frequency can be. Where even that is under half the sampling
+        // rate there is no alias, and the periods are right.
+        uint64_t c = (uint64_t)g_freq * 1000u, tol = c / 8 + 8000u;
+        bool near  = f <= c + tol && f + tol >= c;
+        bool fine  = f < c && g_freq < g_rate / 2;
+        bool known = g_trust && f < g_trust + g_trust / 8 && f + g_trust / 8 > g_trust;
+        if (!near && !fine && !known) return;
+    }
+    g_trust = (uint32_t)f;
+    g_perMhz = (uint32_t)f;
+    g_perFrom = first / 64u;
+    g_perTo   = last / 64u;
+}
+
+// What the capture measures, in mV: taken with it, on its own range.
+static struct {
+    int32_t pp, max, min, avg;
+    bool    over, under;                // off the converter's scale: more than is said
+    uint8_t range;
+} g_m;
+
+static int32_t toMv(int32_t c16) {      // a converter level times 16
+    return (c16 - (int32_t)Frontend::zeroCounts()) * 1000 / (int32_t)Frontend::countsPerVolt();
+}
+
+static void measure() {
+    uint32_t a = 8, b = g_len, n = 0, step = g_len > 4000 ? 7 : 1;
+    if (g_perTo > g_perFrom) { a = g_perFrom; b = g_perTo; }     // a part of a period would pull the mean
+    uint64_t sum = 0;
+    for (uint32_t k = a; k < b; k += step) { sum += at(k); n++; }
+    g_m.max = toMv((int32_t)g_hi * 16);
+    g_m.min = toMv((int32_t)g_lo * 16);
+    g_m.pp  = g_m.max - g_m.min;
+    g_m.avg = n ? toMv((int32_t)(sum * 16 / n)) : 0;
+    g_m.over  = g_hi >= 253;
+    g_m.under = g_lo <= 2;
+    g_m.range = Frontend::range();
+}
+
 static void take(bool triggered) {
     uint32_t left = DMA1_Channel7->CNDTR;
     g_len  = g_n;
     g_old  = (g_n - left) % g_n;                        // the next write: the oldest
     g_rate = Acq::sampleRate();
     g_auto = !triggered;
+    uint8_t lo = 255, hi = 0;
+    // not the oldest few: the converter may stop short of them, and they are
+    // the capture before, on another range
+    for (uint32_t k = 8; k < g_len; k += (g_len > 4000 ? 7 : 1)) {
+        uint8_t v = at(k);
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    g_lo = lo; g_hi = hi;
     if (triggered) {
         uint32_t t = (g_trigAt + g_n - g_old) % g_n;
         uint32_t best = t;
@@ -205,13 +305,8 @@ static void take(bool triggered) {
     } else {
         g_t = g_n > g_post ? g_n - g_post : 0;
     }
-    uint8_t lo = 255, hi = 0;
-    for (uint32_t k = 0; k < g_len; k += (g_len > 4000 ? 7 : 1)) {
-        uint8_t v = at(k);
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-    }
-    g_lo = lo; g_hi = hi;
+    periods();
+    measure();
     g_have = true;
     g_fresh = true;
 }
@@ -319,43 +414,103 @@ static void fmtVdiv(char* s) {
     else sprintf(s, "%lumV", (unsigned long)mv);
 }
 
+// The bar's columns, each of a fixed width, the figures set right in it, so
+// nothing moves as they change ("1us/", "500us/"; "125mV/", "12.48V/"). A
+// column is written only when it changes, over what was there, and the bar
+// cleared only once: cleared at every capture it flickered (v0.77).
+enum { B_STATE, B_TIME, B_VOLT, B_COUPL, B_EDGE, B_LEVEL, B_FREQ, B_UNIT, B_COLS };
+static const int16_t B_X[B_COLS] = { 40, 80, 128, 180, 211, 220, 264, 300 };
+static char    g_barWas[B_COLS][8];
+static bool    g_barOn;                 // the bar is on the screen
+static bool    g_footOn;                // and the running view's footer
+static int16_t g_lyWas = -1;            // where the level's arrow is
+static bool    g_zeroOn;                // "0V" is written
+
+static void barCol(Lcd& tft, uint8_t k, const char* s, uint16_t c) {
+    if (!strcmp(s, g_barWas[k])) return;
+    strncpy(g_barWas[k], s, sizeof(g_barWas[k]) - 1);
+    tft.setTextColor(c, TH.bar);
+    tft.setCursor(B_X[k], Theme::BAR_TEXT_Y);
+    tft.print(s);
+}
+
+// The trigger's edge, drawn: a step up or down. "/" is taken by the divisions.
+static void barEdge(Lcd& tft) {
+    const char* s = g_falling ? "f" : "r";
+    if (!strcmp(s, g_barWas[B_EDGE])) return;
+    strcpy(g_barWas[B_EDGE], s);
+    int16_t x = B_X[B_EDGE], y = Theme::BAR_TEXT_Y;
+    tft.fillRect(x, y, 7, 7, TH.bar);
+    tft.drawFastVLine(x + 3, y, 7, TH.barText);
+    tft.drawFastHLine(x, g_falling ? y : y + 6, 4, TH.barText);
+    tft.drawFastHLine(x + 3, g_falling ? y + 6 : y, 4, TH.barText);
+}
+
+// The trigger's level in volts, short: it follows the signal's middle, and
+// more figures would only show it tremble.
+static void fmtLevel(char* s) {
+    int32_t mv = ((int32_t)g_level * 16 - (int32_t)Frontend::zeroCounts()) * 1000 / (int32_t)Frontend::countsPerVolt();
+    uint32_t m = (uint32_t)(mv < 0 ? -mv : mv);
+    const char* sg = mv < 0 ? "-" : "";
+    if (m >= 950) sprintf(s, "%s%lu.%luV", sg, (unsigned long)((m + 50) / 1000), (unsigned long)((m + 50) / 100 % 10));
+    else          sprintf(s, "%s%lumV", m < 5 ? "" : sg, (unsigned long)((m + 5) / 10 * 10));
+}
+
 static void bar(Lcd& tft) {
     char a[16], b[16];
-    tft.fillRect(0, 0, 320, Theme::BAR_H, TH.bar);
     tft.setTextSize(1);
-    tft.setCursor(2, Theme::BAR_TEXT_Y);
-    tft.setTextColor(TH.barText, TH.bar);
-    tft.print("Scope");
-    tft.setCursor(40, Theme::BAR_TEXT_Y);
-    if (g_state == STOPPED)     { tft.setTextColor(TH.err, TH.bar); tft.print("STOP"); }
-    else if (g_state == SINGLE) { tft.setTextColor(TH.barHi, TH.bar); tft.print("WAIT"); }
-    else if (g_auto)            { tft.setTextColor(TH.barHi, TH.bar); tft.print("Auto"); }
-    else                        { tft.setTextColor(TH.ok, TH.bar); tft.print("Trig"); }
-    tft.setTextColor(TH.barText, TH.bar);
-    tft.setCursor(76, Theme::BAR_TEXT_Y);
+    if (!g_barOn) {
+        g_barOn = true;
+        memset(g_barWas, 0, sizeof(g_barWas));
+        tft.fillRect(0, 0, 320, Theme::BAR_H, TH.bar);
+        tft.setCursor(2, Theme::BAR_TEXT_Y);
+        tft.setTextColor(TH.barText, TH.bar);
+        tft.print("Scope");
+        tft.setCursor(202, Theme::BAR_TEXT_Y);          // the trigger: its edge and level
+        tft.print('T');
+    }
+    if (g_state == STOPPED)     barCol(tft, B_STATE, "STOP", TH.err);
+    else if (g_state == SINGLE) barCol(tft, B_STATE, "WAIT", TH.barHi);
+    else if (g_auto)            barCol(tft, B_STATE, "Auto", TH.barHi);
+    else                        barCol(tft, B_STATE, "Trig", TH.ok);
     uint64_t ns = g_state == STOPPED ? (uint64_t)DIVX * g_zoom * 1000000000ull / (g_rate ? g_rate : 1)
                                      : TDIV_NS[g_tb];
-    fmtTime(a, ns);
-    fmtVdiv(b);
-    tft.print(a); tft.print("/  ");
-    tft.print(b); tft.print("/  R");
-    tft.print(Frontend::range());
-    tft.print(g_dc ? " DC" : " AC");
-    tft.setCursor(230, Theme::BAR_TEXT_Y);
-    tft.print(g_falling ? "\\ " : "/ ");
-    if (g_freq) {
-        if (g_freq >= 1000000) { tft.print(g_freq / 1000000); tft.print('.'); tft.print(g_freq / 100000 % 10); tft.print("MHz"); }
-        else if (g_freq >= 1000) { tft.print(g_freq / 1000); tft.print('.'); tft.print(g_freq / 100 % 10); tft.print("kHz"); }
-        else { tft.print(g_freq); tft.print("Hz"); }
+    fmtTime(a, ns); strcat(a, "/");
+    snprintf(b, sizeof(b), "%6s", a);
+    barCol(tft, B_TIME, b, TH.barText);
+    fmtVdiv(a); strcat(a, "/");
+    snprintf(b, sizeof(b), "%7s", a);
+    barCol(tft, B_VOLT, b, TH.barText);
+    barCol(tft, B_COUPL, g_dc ? "DC" : "AC", TH.barText);
+    barEdge(tft);
+    fmtLevel(a);
+    snprintf(b, sizeof(b), "%6s", a);
+    barCol(tft, B_LEVEL, b, TH.barText);
+    const char* unit = "Hz ";
+    if (g_perMhz && g_have) {                           // from the periods
+        uint32_t f = g_perMhz;
+        if (f >= 9995000u)      { sprintf(a, "%lu.%lu", (unsigned long)((f + 50000u) / 1000000u), (unsigned long)((f + 50000u) / 100000u % 10)); unit = "kHz"; }
+        else if (f >= 999950u)  { sprintf(a, "%lu.%02lu", (unsigned long)((f + 5000u) / 1000000u), (unsigned long)((f + 5000u) / 10000u % 100)); unit = "kHz"; }
+        else                    sprintf(a, "%lu.%lu", (unsigned long)((f + 50u) / 1000u), (unsigned long)((f + 50u) / 100u % 10));
     }
+    else if (g_freq >= 1000000) { sprintf(a, "%lu.%lu", (unsigned long)(g_freq / 1000000), (unsigned long)(g_freq / 100000 % 10)); unit = "MHz"; }
+    else if (g_freq >= 1000)    { sprintf(a, "%lu.%lu", (unsigned long)(g_freq / 1000), (unsigned long)(g_freq / 100 % 10)); unit = "kHz"; }
+    else if (g_freq)            sprintf(a, "%lu", (unsigned long)g_freq);
+    else                        { a[0] = 0; unit = "   "; }
+    snprintf(b, sizeof(b), "%5s", a);
+    barCol(tft, B_FREQ, b, TH.barText);
+    barCol(tft, B_UNIT, unit, TH.barText);
 }
 
 static void footer(Lcd& tft) {
+    bool strip = g_state == STOPPED && g_have;
+    if (!strip && g_footOn) return;     // the same line as before
+    g_footOn = !strip;
     tft.fillRect(0, 222, 320, 18, TH.bg);
     tft.setTextSize(1);
     tft.setTextColor(TH.muted, TH.bg);
     tft.setCursor(4, 228);
-    if (g_state == STOPPED && g_have) {
+    if (strip) {
         // the whole capture as a strip, the part on screen marked
         int16_t x0 = 4, w = 120;
         tft.drawRect(x0, 225, w, 10, TH.line);
@@ -379,8 +534,59 @@ static void footer(Lcd& tft) {
 #ifdef DMM_APP
         tft.print("RUN stop  OK single  AUTO set  PWR AC/DC  MODE DMM");
 #else
-        tft.print("RUN stop  OK single  AUTO set  PWR AC/DC  MODE back");
+        tft.print("RUN stop  OK single  AUTO set  PWR AC/DC  MODE log");
 #endif
+    }
+}
+
+// The measurements, a line of small letters at the bottom of the plot, drawn
+// into a byte a column and from there with the plot's own columns: nothing is
+// cleared and written over, so nothing flickers.
+static const int16_t MY = PH - 11;          // its first row in the plot
+class Line : public Adafruit_GFX {
+public:
+    uint8_t px[PW];
+    Line() : Adafruit_GFX(PW, 8) {}
+    void drawPixel(int16_t x, int16_t y, uint16_t c) override {
+        if (x >= 0 && x < PW && y >= 0 && y < 8 && c) px[x] |= (uint8_t)(1u << y);
+    }
+};
+static Line     g_line;
+static uint32_t g_lineMs;
+static bool     g_lineOn;
+
+// Three figures or so, no finer than the converter's steps on the range.
+static void fmtMv(char* s, int32_t mv, bool off) {
+    uint32_t m = (uint32_t)(mv < 0 ? -mv : mv);
+    const char* sg = mv < 0 ? "-" : "";
+    const char* o = off ? ">" : "";                     // clipped: farther than this
+    if (m >= 9995)     sprintf(s, "%s%s%lu.%luV", o, sg, (unsigned long)((m + 50) / 1000), (unsigned long)((m + 50) / 100 % 10));
+    else if (m >= 995) sprintf(s, "%s%s%lu.%02luV", o, sg, (unsigned long)((m + 5) / 1000), (unsigned long)((m + 5) / 10 % 100));
+    else {
+        if (g_m.range >= 4) m = (m + 5) / 10 * 10;      // a step there is 5 mV and more
+        sprintf(s, "%s%s%lumV", o, m ? sg : "", (unsigned long)m);
+    }
+}
+
+// Twice a second at most while it runs: the last figure is read, not watched.
+static void measureLine() {
+    if (!g_have) return;
+    if (g_lineOn && g_state == RUNNING && millis() - g_lineMs < 500) return;
+    g_lineOn = true;
+    g_lineMs = millis();
+    memset(g_line.px, 0, sizeof(g_line.px));
+    static const char* const NAME[4] = { "Vpp", "max", "min", "avg" };
+    const int32_t v[4] = { g_m.pp, g_m.max, g_m.min, g_m.avg };
+    const bool  off[4] = { g_m.over || g_m.under, g_m.over, g_m.under, g_m.over != g_m.under };
+    char s[16];
+    g_line.setTextWrap(false);
+    g_line.setTextColor(1);
+    for (uint8_t i = 0; i < 4; i++) {
+        g_line.setCursor((int16_t)(4 + i * 75), 0);
+        g_line.print(NAME[i]);
+        fmtMv(s, v[i], off[i]);
+        g_line.setCursor((int16_t)(4 + i * 75 + 22), 0);    // next to its name, not to the one after
+        g_line.print(s);
     }
 }
 
@@ -389,15 +595,21 @@ static void footer(Lcd& tft) {
 // trigger. Everything outside the capture stays empty.
 static void plot(Lcd& tft) {
     static uint16_t col[PH];
+    measureLine();
     int16_t ly = yOf(g_level);
+    int16_t zy = yOf((uint8_t)(Frontend::zeroCounts() / 16));      // 0 V
     for (int16_t x = 0; x < PW; x++) {
         bool vdiv = x % DIVX == 0;
         for (int16_t y = 0; y < PH; y++) {
             uint16_t c = TH.bg;
-            if (vdiv && (y % 5 == 0)) c = TH.line;
-            else if (y % DIVY == 0 && (x % 5 == 0)) c = TH.line;
+            if (y == zy || x == PW / 2) c = TH.line;    // the axes, unbroken: 0 V, and the middle of the time
+            else if (vdiv && (y % 5 == 4)) c = TH.line;
+            else if (y % DIVY == DIVY - 1 && (x % 5 == 0)) c = TH.line;     // whole divisions from 0 V
             col[y] = c;
         }
+        if (g_lineOn)
+            for (int16_t y = 0; y < 10; y++)
+                col[MY + y] = y && y < 9 && (g_line.px[x] >> (y - 1) & 1) ? TH.text2 : TH.bg;
         if (g_have) {
             uint64_t k0 = (uint64_t)g_pos + (uint64_t)x * g_zoom;
             if (k0 < g_len) {
@@ -418,10 +630,19 @@ static void plot(Lcd& tft) {
         if (x >= PW - 4 && ly >= 0 && ly < PH) col[ly] = TH.mark;
         tft.pushColumn(x, PY, PH, col);
     }
+    if (!g_zeroOn) {                                    // the axis named, in the margin
+        g_zeroOn = true;
+        tft.setTextSize(1);
+        tft.setTextColor(TH.muted, TH.bg);
+        tft.setCursor(308, PY + zy - 3);
+        tft.print("0V");
+    }
     // the level, an arrow on the right
-    tft.fillRect(PW, PY, 320 - PW, PH, TH.bg);
     if (ly < 4) ly = 4;
     if (ly > PH - 5) ly = PH - 5;
+    if (ly == g_lyWas) return;
+    if (g_lyWas >= 0) tft.fillRect(PW + 2, PY + g_lyWas - 4, 5, 9, TH.bg);
+    g_lyWas = ly;
     for (int16_t d = 0; d < 5; d++) tft.drawFastVLine(PW + 2 + d, PY + ly - (4 - d), 2 * (4 - d) + 1, TH.mark);
 }
 
@@ -449,18 +670,50 @@ static void freqBegin() {
     g_fMs = millis();
 }
 
-static void freqPoll() {
+// True when a count has just ended.
+static bool freqPoll() {
     uint32_t now = millis();
-    if (now - g_fMs < 250) return;
+    if (now - g_fMs < 250) return false;
     uint32_t c = TIM2->CNT;
     TIM2->CNT = 0;
     g_freq = c * 1000u / (now - g_fMs);
     g_fMs = now;
+    return true;
 }
 
 // --- autoset --------------------------------------------------------------------
 // A step per capture: the range until the trace fills the screen without
-// clipping, the level to the middle, then the time base for two or three periods.
+// clipping, the level to the middle; then, from poll(), the time base for two
+// or three periods. The frequency is counted afresh for it: what was counted on
+// another range was nothing (no edge reached the level) or a part of it, and
+// the time base stayed or came out wrong (found in v0.74). All of it on
+// 10 ms/div, which shows the whole of a slow signal: on a few us/div 50 Hz is a
+// level that wanders, and the trigger wandered with it. Then the range once
+// more on the new time base: at 10 ms/div (3 kS/s) 1 kHz has three samples a
+// period, always the same three, and its peaks may be missed (v0.77, 2 of 14).
+static void retime();
+
+// Nothing but noise in the capture (or DC with noise on it). On R0, the input
+// at rest: 28 levels from end to end with its spikes, 6 without the farthest 2 %
+// either side (DST-210, 2026-12-20). The DSO-510 has up to 96 and 20 there, 35
+// and 8 on R1, little above (2026-12-21). Narrow pulses reach farther.
+static bool onlyNoise() {
+    int16_t whole = 40, most = 12;
+#if defined(BOARD_510)
+    if (Frontend::range() == 0)      { whole = 120; most = 28; }
+    else if (Frontend::range() == 1) { whole = 50;  most = 14; }
+#endif
+    if (g_hi - g_lo >= whole) return false;
+    uint16_t n[256] = { 0 };
+    uint32_t all = 0, skip, c;
+    for (uint32_t k = 8; k < g_len; k++) { n[at(k)]++; all++; }
+    skip = all / 50;
+    int16_t lo = 0, hi = 255;
+    for (c = 0; lo < 255 && (c += n[lo]) <= skip; ) lo++;
+    for (c = 0; hi > 0   && (c += n[hi]) <= skip; ) hi--;
+    return hi - lo < most;
+}
+
 static bool autosetStep() {
     uint8_t r = Frontend::range();
     if ((g_lo <= 2 || g_hi >= 253) && r < Frontend::RANGE_MAX) { Frontend::setRange(r + 1); return true; }
@@ -473,15 +726,76 @@ static bool autosetStep() {
     if (far < 1) far = 1;
     for (uint8_t k = 0; k < r; k++)
         if ((int64_t)far * Frontend::countsPerVoltAt(k) / Frontend::countsPerVolt() < 110) { Frontend::setRange(k); return true; }
-    setLevel((uint8_t)((g_lo + g_hi) / 2));
-    if (g_freq > 0) {
-        // 2.5 periods on the 10 divisions: time/div >= 0.25 / f
-        uint64_t want = 250000000ull / g_freq;           // ns
-        uint8_t tb = NTB - 1;
-        for (uint8_t i = 0; i < NTB; i++) if (TDIV_NS[i] >= want) { tb = i; break; }
-        if (tb != g_tb) { g_tb = tb; Acq::setSampleRate(rateOf(g_tb)); }
+    int32_t mid = (g_lo + g_hi) / 2;
+    g_autoNone = onlyNoise();
+    if (g_autoNone) {
+        // No signal: a range to wait for one on, not the finest; the level off
+        // the line, or the noise on it would pass for edges ("Trig", 959 Hz).
+        if (r < RANGE_REST) {
+            mid = z + (mid - z) * (int32_t)Frontend::countsPerVoltAt(RANGE_REST) / (int32_t)Frontend::countsPerVolt();
+            Frontend::setRange(RANGE_REST);
+        }
+        mid = mid < 200 ? mid + 12 : mid - 12;
+    }
+    setLevel((uint8_t)mid);
+    return false;
+}
+
+// The time base for 2.5 periods on the 10 divisions: time/div >= 0.25 / f,
+// less a tenth (50 Hz may be counted as 48).
+static uint8_t tbFor(uint64_t mhz) {
+    uint64_t want = 225000000000ull / mhz;               // ns
+    for (uint8_t i = 0; i < NTB; i++) if (TDIV_NS[i] >= want) return i;
+    return NTB - 1;
+}
+
+static void autosetTo(uint8_t tb, uint8_t phase) {
+    g_ap = phase;
+    g_autoSteps = 6;
+    if (tb != g_tb) { g_tb = tb; retime(); }
+}
+
+// After a capture. True: the count starts now, one that has just ended is not it.
+static bool autosetCaptured() {
+    switch (g_ap) {
+        case A_RANGE: case A_RANGE2:
+            g_autoSteps--;
+            if (autosetStep() && g_autoSteps) return false;
+            if (g_autoNone) {                           // the time base as it was
+                g_freq = g_perMhz = 0;
+                autosetTo(g_autoOld, A_OFF);
+            } else if (g_ap == A_RANGE) {
+                g_autoSpan = (uint8_t)(g_hi - g_lo);
+                TIM2->CNT = 0;                          // counted afresh, on this range
+                g_fMs = millis();
+                g_ap = A_COUNT;
+                return true;
+            } else g_ap = A_OFF;
+            break;
+        case A_WALK:
+            // from the most the frequency can be, slower, until periods as high
+            // as the signal show (a slice of it holds only its noise)
+            if (g_rawMhz && (g_hi - g_lo) * 4 >= g_autoSpan * 3) {
+                g_trust = g_rawMhz;
+                if (g_rawMhz < 999900000u) g_perMhz = g_rawMhz;
+                autosetTo(tbFor(g_rawMhz), A_RANGE2);
+            }
+            else if (g_tb < TB_AUTO) { g_tb++; retime(); }
+            else autosetTo(g_tb, A_RANGE2);
+            break;
+        default: break;
     }
     return false;
+}
+
+// The count is in. True: a new time base, to be captured on.
+static bool autosetCounted() {
+    if (g_ap != A_COUNT) return false;
+    if (!g_freq) { autosetTo(g_autoOld, A_OFF); return true; }
+    uint8_t tb = tbFor((uint64_t)g_freq * 1000u);
+    // so fast that a period has too few samples to be told: the count it is
+    autosetTo(tb, rateOf(tb) / 9 < g_freq ? A_RANGE2 : A_WALK);
+    return true;
 }
 
 // --- the outside ------------------------------------------------------------------
@@ -518,6 +832,11 @@ void begin(Lcd& tft) {
     Acq::setSampleRate(rateOf(g_tb));
     NVIC_DisableIRQ(DMA1_Channel7_IRQn);
     g_have = false;
+    g_trust = 0;
+    g_ap = A_OFF;
+    g_barOn = g_footOn = g_zeroOn = g_lineOn = false;
+    g_perMhz = 0;
+    g_lyWas = -1;
     g_zoom = 1; g_pos = 0;
     tft.fillScreen(TH.bg);
     armRun();
@@ -545,7 +864,7 @@ static void retime() {                                  // a new time base: the 
 }
 
 void poll(Lcd& tft, uint8_t ok) {
-    freqPoll();
+    bool counted = freqPoll();
     bool redraw = false;
     bool rearm = false;                 // after the drawing: the next capture writes over this one
 
@@ -564,10 +883,7 @@ void poll(Lcd& tft, uint8_t ok) {
                 if (g_hi > g_lo + 8) setLevel((uint8_t)((g_lo + g_hi) / 2));   // the level follows the signal
             }
             redraw = true;
-            if (g_autoset) {
-                g_autoset--;
-                if (!autosetStep()) g_autoset = 0;
-            }
+            if (autosetCaptured()) counted = false;
             rearm = g_state == RUNNING;
         } else if (g_state == RUNNING && g_armed && !g_trig) {
             // no edge: a picture all the same (Auto), after a while
@@ -578,11 +894,8 @@ void poll(Lcd& tft, uint8_t ok) {
                 take(false);
                 g_pos = g_t > (uint32_t)TRIG_X ? g_t - TRIG_X : 0;
                 redraw = true;
-                if (g_autoset) {
-                    g_autoset--;
-                    if (!autosetStep()) g_autoset = 0;
-                }
                 if (g_hi > g_lo + 8) setLevel((uint8_t)((g_lo + g_hi) / 2));   // the level follows the signal
+                if (autosetCaptured()) counted = false;
                 rearm = true;
             }
         }
@@ -617,6 +930,7 @@ void poll(Lcd& tft, uint8_t ok) {
         if (ok == Keys::SHORT) { g_zoom = 1; armSingle(); redraw = true; }
         Keys::press(Keys::AUTO);
     } else {
+        if (counted && g_state == RUNNING && autosetCounted()) { rearm = true; redraw = true; }
         if (Keys::hit(Keys::LEFT)  && g_tb > 0)       { g_tb--; retime(); rearm = true; redraw = true; }
         if (Keys::hit(Keys::RIGHT) && g_tb + 1 < NTB) { g_tb++; retime(); rearm = true; redraw = true; }
         uint8_t r = Frontend::range();
@@ -639,7 +953,13 @@ void poll(Lcd& tft, uint8_t ok) {
         }
         if (ok == Keys::SHORT) { armSingle(); redraw = true; }
         uint8_t a = Keys::press(Keys::AUTO);
-        if (a == Keys::SHORT) { g_autoset = 6; if (g_state == SINGLE) { stopConverter(); g_state = RUNNING; rearm = true; } }
+        if (a == Keys::SHORT) {
+            if (g_ap == A_OFF) g_autoOld = g_tb;
+            g_ap = A_RANGE; g_autoSteps = 12; g_autoNone = false; g_trust = 0;
+            g_tb = TB_AUTO;
+            retime();
+            g_state = RUNNING; rearm = true;
+        }
         if (a == Keys::LONG)  { g_falling = !g_falling; stopConverter(); rearm = true; redraw = true; }
         // POWER, short: AC or DC. With AC a signal of 0..3.3 V sits round zero and
         // fits a range four times as fine (R5, +-2.5 V) as DC lets it (R7).

@@ -48,7 +48,7 @@ static void status(Lcd& tft) {
     tft.fillRect(0, 0, 320, Theme::BAR_H, TH.bar);
     tft.setTextSize(1);
     tft.setTextColor(TH.barText, TH.bar);
-    tft.setCursor(4, Theme::BAR_TEXT_Y);
+    tft.setCursor(2, Theme::BAR_TEXT_Y);
     tft.print("DMM");
     tft.setCursor(40, Theme::BAR_TEXT_Y);
     tft.setTextColor(TH.barHi, TH.bar);          // the bar's own colour that stands apart: the trace's is lost on some themes
@@ -56,10 +56,9 @@ static void status(Lcd& tft) {
     if (r.num && Dmm::ranged()) {                 // the chip's range, as its full scale: "Auto  20 VDC"
         tft.setTextColor(TH.barText, TH.bar);
         tft.setCursor(130, Theme::BAR_TEXT_Y);
-        tft.print("Auto  ");
-        int32_t fs = Dmm::fullScale();
+        char fs[16];                              // the figures right against the unit, which stays put
+        snprintf(fs, sizeof(fs), "Auto %4ld ", (long)Dmm::fullScale());
         tft.print(fs);
-        tft.print(' ');
         unitSmall(tft, r.unit);
     }
     if (g_hold) {

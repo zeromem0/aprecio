@@ -50,6 +50,12 @@ enum { CAL_1K, CAL_TTL, CAL_OFF, NCAL };
 extern uint8_t calOut;
 const char* calOutName(uint8_t i);
 
+// The signal generator (Gen.cpp, DAC1 = PA4): off, or a fixed wave of about
+// 0.1..3.0 V. Off is 0: a record kept by an older version has 0 there.
+enum { GEN_OFF, GEN_SINE, GEN_SQUARE, GEN_TRI, GEN_SINE50, NGEN };
+extern uint8_t genOut;
+const char* genOutName(uint8_t i);
+
 const uint8_t NBLOCK = 4;
 const uint8_t NAUTOOFF = 3;
 uint32_t autoOffMs();           // 0: never

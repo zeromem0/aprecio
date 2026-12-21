@@ -14,9 +14,6 @@
 #include "Meter.h"
 #include "ScopeDc.h"
 #include "Build.h"
-#ifdef SCOPE_VIEW
-#include "Scope.h"
-#endif
 #include "Theme.h"
 #include "Keys.h"
 #include "Link.h"
@@ -178,7 +175,7 @@ static void footer(Lcd& tft) {
     tft.setTextSize(1);
     tft.setTextColor(TH.muted, TH.bg);
     tft.setCursor(4, 229);
-    // MODE: the scope view (SCOPE_VIEW), else back to the menu
+    // MODE: the next app (main.cpp)
 #ifdef SCOPE_VIEW
 #define MODE_TXT "MODE scope"
 #elif defined(DMM_APP)
@@ -588,39 +585,14 @@ void enter(Lcd& tft) {
     Keys::sync();
 }
 
-#ifdef SCOPE_VIEW
-static bool g_scope;                    // MODE: the scope view instead of the Logger
-#endif
-
 void leave(bool keepMeter) {
-#ifdef SCOPE_VIEW
-    if (g_scope) { Scope::end(); g_scope = false; }
-#endif
     if (!keepMeter) Meter::end();
     ScopeDc::end();
 }
 
 uint8_t poll(Lcd& tft) {
-#ifdef SCOPE_VIEW
-    uint8_t ok = Keys::press(Keys::OK);
-    if (ok == Keys::LONG) return MENU;
-    if (Keys::hit(Keys::MODE)) {
-        if (!g_scope) { ScopeDc::end(); Scope::begin(tft); g_scope = true; return STAY; }
-        Scope::end(); g_scope = false; ScopeDc::begin();
-#ifdef DMM_APP
-        return OTHER;                   // Logger, scope, DMM, Logger... (DST-210)
-#else
-        show(tft); Keys::sync();
-        return STAY;
-#endif
-    }
-    if (g_scope) { Scope::poll(tft, ok); return STAY; }
-#elif defined(DMM_APP)
     if (Keys::press(Keys::OK) == Keys::LONG) return MENU;
     if (Keys::hit(Keys::MODE)) return OTHER;
-#else
-    if (Keys::hit(Keys::MODE) || Keys::press(Keys::OK) == Keys::LONG) return MENU;
-#endif
     ScopeDc::poll();
     uint32_t now = millis();
 

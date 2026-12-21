@@ -23,6 +23,8 @@ static bool     g_va;                   // in V or A, on one of the chip's range
 // took the command (at the start it is ready only ~1.5 s after its power),
 // and the first second after clear().
 static const uint32_t SETTLE_MS = 1000;
+// After the chip's answer to a command: on AC it sends zeros for 1.5 s.
+static const uint32_t SETTLE_ACK_MS = 2000;
 
 const Reading& reading() { return g_r; }
 const Figures& figures() { return g_f; }
@@ -120,7 +122,7 @@ void poll() {
     else if (u[0] == 'u')         snprintf(base, sizeof(base), "|%s", u + 1);
     else                          snprintf(base, sizeof(base), "%s", u);
     snprintf(g_r.unit, sizeof(g_r.unit), "%s%s", base, sign);
-    bool settled = millis() - g_f.t0 >= SETTLE_MS && Meter::ackMs() && millis() - Meter::ackMs() >= SETTLE_MS;
+    bool settled = millis() - g_f.t0 >= SETTLE_MS && Meter::ackMs() && millis() - Meter::ackMs() >= SETTLE_ACK_MS;
     if (v.num && !v.ol && settled) {
         uint32_t t = millis() - g_f.t0;
         if (!g_f.n || x < g_f.min) { g_f.min = x; g_f.tMin = t; }

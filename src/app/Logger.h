@@ -10,9 +10,8 @@
 // one graph (the scope's scale on the right), the meter alone, the scope
 // alone.
 //
-//   MODE        the scope view (Scope.h, SCOPE_VIEW; DSO-510), and back; the
-//               DMM (DMM_APP, DST-210); without either the menu. OK held: the
-//               menu
+//   MODE        on to the scope (Scope.h, SCOPE_VIEW), or to the DMM (DMM_APP);
+//               without either the menu. OK held: the menu
 
 #ifndef LOGGER_H
 #define LOGGER_H
@@ -21,10 +20,10 @@
 
 namespace Logger {
 
-enum { STAY, MENU, OTHER };      // what poll() asks for; OTHER: the DMM (MODE)
+enum { STAY, MENU, OTHER };      // what poll() asks for; OTHER: the next app (MODE)
 void enter(Lcd& tft);           // the meter powered, the screen drawn
 uint8_t poll(Lcd& tft);
-void leave(bool keepMeter);     // the meter off, unless the DMM comes next
+void leave(bool keepMeter);     // the meter off, unless the scope or the DMM comes next
 
 }
 #endif

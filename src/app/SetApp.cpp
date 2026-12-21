@@ -5,6 +5,7 @@
 #include "Config.h"
 #include "Export.h"
 #include "CalOut.h"
+#include "Gen.h"
 #include "Link.h"
 
 namespace Settings {
@@ -16,16 +17,17 @@ namespace Settings {
 // are seven rows already, all that fit above the note. Only where its pin is
 // known (CAL_OUT): on the DST-210 PA3, the DSO-510's output, holds the power.
 #ifdef CAL_OUT
-enum { ROW_THEME, ROW_AUTOOFF, ROW_HANDS, ROW_START, ROW_CAL, ROW_BUFFER, NROW };
-static const char* const LABEL[NROW] = { "Theme", "Auto off", "Hands-off", "Startup", "Cal out", "Buffer" };
+enum { ROW_THEME, ROW_AUTOOFF, ROW_HANDS, ROW_START, ROW_CAL, ROW_GEN, ROW_BUFFER, NROW };
+static const char* const LABEL[NROW] = { "Theme", "Auto off", "Hands-off", "Startup", "Cal out", "Generator", "Buffer" };
 #elif defined(LINK_UART3)
 // With the Wi-Fi bridge (apre-c3): its radio on or off.
-enum { ROW_THEME, ROW_AUTOOFF, ROW_HANDS, ROW_START, ROW_WIFI, ROW_BUFFER, NROW };
-static const char* const LABEL[NROW] = { "Theme", "Auto off", "Hands-off", "Startup", "Wi-Fi", "Buffer" };
+enum { ROW_THEME, ROW_AUTOOFF, ROW_HANDS, ROW_START, ROW_WIFI, ROW_GEN, ROW_BUFFER, NROW };
+static const char* const LABEL[NROW] = { "Theme", "Auto off", "Hands-off", "Startup", "Wi-Fi", "Generator", "Buffer" };
 #else
-enum { ROW_THEME, ROW_AUTOOFF, ROW_HANDS, ROW_START, ROW_BUFFER, NROW };
-static const char* const LABEL[NROW] = { "Theme", "Auto off", "Hands-off", "Startup", "Buffer" };
+enum { ROW_THEME, ROW_AUTOOFF, ROW_HANDS, ROW_START, ROW_GEN, ROW_BUFFER, NROW };
+static const char* const LABEL[NROW] = { "Theme", "Auto off", "Hands-off", "Startup", "Generator", "Buffer" };
 #endif
+#define HAS_GEN_ROW
 #else
 enum { ROW_THEME, ROW_FORMAT, ROW_BLOCK, ROW_AUTOOFF, ROW_HANDS, ROW_START, ROW_BUFFER, NROW };
 static const char* const LABEL[NROW] = { "Theme", "Export", "Block", "Auto off", "Hands-off", "Startup", "Buffer" };
@@ -38,7 +40,7 @@ static bool    g_erased = false;
 #define ROW_Y    26
 #define ROW_H    19             // seven rows above the note
 #define ROW_W    304
-#define VALUE_X  146          // after "Hands-off", 9 characters of 12 from x 14
+#define VALUE_X  134          // after "Hands-off", 9 characters of 12 from x 14; "triangle 1 kHz" to x 302
 #define NOTE_Y   162
 
 static void printHex(Lcd& tft, uint32_t v, uint8_t digits) {
@@ -84,6 +86,11 @@ static void drawRow(Lcd& tft, uint8_t r) {
 #ifdef LINK_UART3
         case ROW_WIFI:
             tft.print(Config::wifi ? "on" : "off");
+            break;
+#endif
+#ifdef HAS_GEN_ROW
+        case ROW_GEN:
+            tft.print(Config::genOutName(Config::genOut));
             break;
 #endif
         case ROW_BUFFER:
@@ -186,6 +193,17 @@ static void drawNote(Lcd& tft) {
             }
             break;
 #endif
+#ifdef HAS_GEN_ROW
+        case ROW_GEN:
+            if (Config::genOut == Config::GEN_OFF) {
+                tft.print("the generator output: held at 0 V");
+            } else {
+                tft.print("the generator output: about 0.1 to 3.0 V,");
+                tft.setCursor(ROW_X + 6, NOTE_Y + 14);
+                tft.print("kept in flash, on from power-on");
+            }
+            break;
+#endif
         case ROW_BUFFER:
             if (g_erased) {
                 tft.setTextColor(TH.err, TH.bg);
@@ -262,6 +280,9 @@ static void step(int8_t d) {
 #ifdef CAL_OUT
         case ROW_CAL:    v = &Config::calOut;  n = Config::NCAL;     break;
 #endif
+#ifdef HAS_GEN_ROW
+        case ROW_GEN:    v = &Config::genOut;  n = Config::NGEN;     break;
+#endif
         default:         return;            // the buffer row has no values
     }
     *v = (uint8_t)((*v + n + d) % n);
@@ -270,6 +291,9 @@ static void step(int8_t d) {
 #endif
 #ifdef CAL_OUT
     if (g_row == ROW_CAL) CalOut::apply();      // at once: it can be probed from this page
+#endif
+#ifdef HAS_GEN_ROW
+    if (g_row == ROW_GEN) Gen::apply();
 #endif
 }
 

@@ -26,16 +26,9 @@ static const uint16_t BLOCK[NBLOCK] = { 0, 64, 256, 1024 };
 // unit switched on by accident in a bag should not run for hours.
 static const uint8_t     AUTOOFF_MIN[NAUTOOFF]  = { 0, 10, 30 };
 static const char* const AUTOOFF_NAME[NAUTOOFF] = { "off", "10 min", "30 min" };
-#if defined(SCOPE_VIEW) && defined(DMM_APP)
-static const char* const START_NAME[NSTART]     = { "AprecID", "Menu", "Demo", "Logger / Osc", "Game", "DMM" };
-#elif defined(SCOPE_VIEW)
-static const char* const START_NAME[NSTART]     = { "AprecID", "Menu", "Demo", "Logger / Osc", "Game" };
-#elif defined(DMM_APP)
-static const char* const START_NAME[NSTART]     = { "AprecID", "Menu", "Demo", "Logger", "Game", "DMM" };
-#else
-static const char* const START_NAME[NSTART]     = { "AprecID", "Menu", "Demo", "Logger", "Game" };
-#endif
+static const char* const START_NAME[]           = { "AprecID", "Menu", "Demo", "Logger", "Game", "DMM" };   // the first NSTART
 static const char* const CAL_NAME[NCAL]         = { "1 kHz", "TTL 9600", "off" };
+static const char* const GEN_NAME[NGEN]         = { "off", "sine 1 kHz", "square 1 kHz", "triangle 1 kHz", "sine 50 Hz" };
 
 uint8_t format  = Export::DUMP;
 uint8_t block   = 0;
@@ -48,6 +41,7 @@ bool    demo    = false;
 #endif
 bool    handsOff = true;
 uint8_t calOut  = CAL_1K;
+uint8_t genOut  = GEN_OFF;
 bool    wifi    = false;                            // off at every power-on, never read back
 
 uint16_t blockSizeAt(uint8_t i) { return i < NBLOCK ? BLOCK[i] : 0; }
@@ -57,6 +51,7 @@ uint32_t autoOffMs() { return autoOff < NAUTOOFF ? AUTOOFF_MIN[autoOff] * 60000u
 const char* autoOffName(uint8_t i) { return i < NAUTOOFF ? AUTOOFF_NAME[i] : "?"; }
 const char* startupName(uint8_t i) { return i < NSTART ? START_NAME[i] : "?"; }
 const char* calOutName(uint8_t i) { return i < NCAL ? CAL_NAME[i] : "?"; }
+const char* genOutName(uint8_t i) { return i < NGEN ? GEN_NAME[i] : "?"; }
 
 static const uint32_t PAGE  = 0x080FF800u;
 #if defined(BOARD_210)
@@ -66,10 +61,11 @@ static const uint32_t MAGIC = 0x30313543u;          // "C510"
 #endif
 
 // theme, format, block, auto-off, hands-off, startup, the calibration output,
-// Wi-Fi off, a byte each
+// a byte each; then Wi-Fi off in bit 0 of the last byte (not read back) and
+// the generator in its bits 1..7 (0, off, in a record from before v0.71)
 static void pack(uint32_t rec[4]) {
     uint32_t a = (uint32_t)Theme::idx | (uint32_t)format << 8 | (uint32_t)block << 16 | (uint32_t)autoOff << 24;
-    uint32_t b = (uint32_t)(handsOff ? 1 : 0) | (uint32_t)startup << 8 | (uint32_t)calOut << 16 | (uint32_t)(wifi ? 0 : 1) << 24;
+    uint32_t b = (uint32_t)(handsOff ? 1 : 0) | (uint32_t)startup << 8 | (uint32_t)calOut << 16 | (uint32_t)((wifi ? 0 : 1) | genOut << 1) << 24;
     rec[0] = MAGIC;
     rec[1] = a;
     rec[2] = b;
@@ -137,6 +133,8 @@ void load() {
     handsOff = ho != 0;
     if (st < NSTART)          startup = st;
     if (co < NCAL)            calOut = co;
+    uint8_t go = (uint8_t)(b >> 25);
+    if (go < NGEN)            genOut = go;
 #endif
 #ifndef DEMO_SIGNAL
     demo = startup == START_DEMO;

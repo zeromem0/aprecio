@@ -1,4 +1,4 @@
-// The scope view, reached from the Logger with MODE: the BNC input drawn as
+// The scope, in the menu or from the Logger with MODE: the BNC input drawn as
 // a bench scope draws it, and a capture taken on a trigger that can be gone
 // through whole, zoomed in and out.
 //
@@ -15,7 +15,7 @@
 //             OK single (a long capture on the next trigger), AUTO autoset,
 //             AUTO held the edge (rising, falling)
 //   stopped   ◄ ► through the capture, ▲ ▼ zoom, RUN run, OK single again
-//   MODE      back to the Logger; OK held, the menu
+//   MODE      on to the DMM (DST-210) or the Logger; OK held, the menu (main.cpp)
 #ifndef SCOPE_H
 #define SCOPE_H
 
@@ -25,7 +25,7 @@ namespace Scope {
 
 void begin(Lcd& tft);           // takes the converter over, the screen drawn
 void end();                     // gives it back: Acquire's DMA set up again
-void poll(Lcd& tft, uint8_t ok); // every turn; ok: Keys::press(OK), read by the Logger
+void poll(Lcd& tft, uint8_t ok); // every turn; ok: Keys::press(OK), read by main.cpp
 bool active();                  // the view is on
 const char* runState();         // "run", "single" (waiting), "stop"
 // The page's commands while the view is on ("capture": the stopped capture

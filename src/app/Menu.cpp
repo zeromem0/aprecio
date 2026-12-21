@@ -11,17 +11,19 @@ namespace Menu {
 int8_t image = 0;
 
 #ifdef NO_USB_SENDER
-#if defined(SCOPE_VIEW) && defined(DMM_APP)
-static const char* const ITEM[] = { "AprecID", "RS232 Tester", "9600 8N1", "Logger / Osc", "DMM", "Wave Raid", "Settings" };
-#elif defined(SCOPE_VIEW)
-static const char* const ITEM[] = { "AprecID", "RS232 Tester", "9600 8N1", "Logger / Osc", "Wave Raid", "Settings" };
-#elif defined(DMM_APP)
-static const char* const ITEM[] = { "AprecID", "RS232 Tester", "9600 8N1", "Logger", "DMM", "Wave Raid", "Settings" };
-#else
-static const char* const ITEM[] = { "AprecID", "RS232 Tester", "9600 8N1", "Logger", "Wave Raid", "Settings" };
+static const char* const ITEM[] = {         // in the order of Menu.h
+    "AprecID", "RS232 Tester", "9600 8N1",
+#ifdef SCOPE_VIEW
+    "Oscilloscope",
 #endif
+    "Logger",
+#ifdef DMM_APP
+    "DMM",
+#endif
+    "Wave Raid", "Settings"
+};
 static const int8_t NITEM = sizeof(ITEM) / sizeof(ITEM[0]);
-// the column in the middle of the screen's height, 6 or 7 rows; the small
+// the column in the middle of the screen's height, 8 rows at most; the small
 // lines (which build this is) under the plug, on the left
 #define ITEM_H     26
 #define ITEM_STEP  29
@@ -193,7 +195,7 @@ static void drawBattery(Lcd& tft, bool force) {
     tft.setTextSize(1);
     tft.setTextWrap(false);
 #ifdef FOOT_LEFT
-    const int16_t bx = 70, by = FOOT_Y + 12;          // after "240MHz ok"
+    const int16_t bx = 70, by = FOOT_Y + 12;          // after "240 MHz ok"
 #else
     const int16_t bx = 8, by = FOOT_Y + 16;
 #endif
@@ -243,7 +245,11 @@ void draw(Lcd& tft) {
     tft.print(' ');
 #endif
     tft.print(SystemCoreClock / 1000000);       // 240 (72 while the clock is still coming up)
-    tft.print("MHz");
+#ifdef FOOT_LEFT
+    tft.print(" MHz");
+#else
+    tft.print("MHz");                          // one line of 28: no room for the space
+#endif
     if (image) {                                // the image check: " ok" fills the line to 28
         tft.setTextColor(image > 0 ? TH.ok : TH.err, TH.menuBg);
         tft.print(image > 0 ? " ok" : " BAD");
