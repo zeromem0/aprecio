@@ -52,27 +52,37 @@ static const uint16_t ZERO     = 2048;
 // 2.5 to 3.5 steps of the 8 bits high. A step of the 8 bits is about 5 of the
 // compare value (0.2 a step, measured), so CAL_TRIM takes 16 off every range,
 // keeping the differences between ranges from the calibration.
+//
+// DST-210 V0.2.0 keeps its own settings, laid out the same, 0x100 further on,
+// once CAL_MOVED is at +0xFC; the first 0x100 bytes stay as they were before it.
 #define CAL_PAGE  0x08006000u
+#define CAL_MOVED 0x5A5B5C5Du
 #define CAL_TRIM  16
 static uint16_t g_zeroCcr[RANGE_MAX + 1];
 static bool     g_cal = false;
 
-static void calLoad() {
-    for (uint8_t i = 0; i <= RANGE_MAX; i++) g_zeroCcr[i] = ZERO_CCR;
-#ifndef RAM_RUN
-    const volatile uint8_t*  page = (const volatile uint8_t*)CAL_PAGE;
-    const volatile uint16_t* lo   = (const volatile uint16_t*)(CAL_PAGE + 0x20);
-    const volatile uint16_t* hi   = (const volatile uint16_t*)(CAL_PAGE + 0x5C);
-    if (page[0] != 0x55 && page[0] != 0xAA) return;
+// g_zeroCcr from the settings at that address, if they hold a calibration.
+[[maybe_unused]] static bool calRead(uint32_t at) {
+    const volatile uint8_t*  page = (const volatile uint8_t*)at;
+    const volatile uint16_t* lo   = (const volatile uint16_t*)(at + 0x20);
+    const volatile uint16_t* hi   = (const volatile uint16_t*)(at + 0x5C);
+    if (page[0] != 0x55 && page[0] != 0xAA) return false;
     uint16_t z[RANGE_MAX + 1];
     for (uint8_t i = 0; i <= RANGE_MAX; i++) {
         // FNIRSI's own values sit about 0x600 and 0x9E0; anything far off is
         // not a calibration, and then none of it is taken
-        if (lo[i] < 0x300 || hi[i] > 0xD00 || lo[i] + 0x100 > hi[i]) return;
+        if (lo[i] < 0x300 || hi[i] > 0xD00 || lo[i] + 0x100 > hi[i]) return false;
         z[i] = (uint16_t)((lo[i] + hi[i] + 1) / 2 - CAL_TRIM);
     }
     for (uint8_t i = 0; i <= RANGE_MAX; i++) g_zeroCcr[i] = z[i];
-    g_cal = true;
+    return true;
+}
+
+static void calLoad() {
+    for (uint8_t i = 0; i <= RANGE_MAX; i++) g_zeroCcr[i] = ZERO_CCR;
+#ifndef RAM_RUN
+    if (*(const volatile uint32_t*)(CAL_PAGE + 0xFC) == CAL_MOVED) g_cal = calRead(CAL_PAGE + 0x100);
+    if (!g_cal) g_cal = calRead(CAL_PAGE);
 #endif
 }
 

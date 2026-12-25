@@ -46,10 +46,10 @@ The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one pa
   chip's. APRE-210 only reads the scope's calibration, and sends the multimeter only what the
   FNIRSI firmware sends for the knob and for AC/DC, never the command that puts the chip in
   calibration.
-- **What it has been tried on:** FNIRSI application V0.1.0, on a unit with board `DST_210_V1.1`
-  and 1 MB of flash, updated with new versions many times over. Check your FNIRSI version first:
-  if it is newer than V0.1.0, do not put an update file made from V0.1.0 on it. Keep the original
-  FNIRSI `.zip`: it is the way back.
+- **What it has been tried on:** FNIRSI applications V0.1.0 (up to v1.06) and V0.2.0 (v1.07), on a
+  unit with board `DST_210_V1.1` and 1 MB of flash, updated with new versions many times over. The
+  ready-made file also updates the FNIRSI application to V0.2.0. If yours is newer than V0.2.0, do
+  not put this file on it. Keep the original FNIRSI `.zip`: it is the way back.
 - **It is not a calibrated instrument.** AprecID, the scope, the Logger and the DMM are for
   finding your way, not for measurements that matter: check those with a calibrated meter. The
   input limits of the DST-210 stay as FNIRSI gives them, and the multimeter's CAT ratings are the
@@ -216,8 +216,8 @@ the buffer.
 ## Installing through the FNIRSI update
 
 The ready-made update file is
-[`bin/DST210_V0.1.0_APRE-210_v1.06.bin`](bin/DST210_V0.1.0_APRE-210_v1.06.bin): the FNIRSI
-application **V0.1.0** as FNIRSI publishes it (`APP_DST-210_V0.1.0_251030.bin`, in the firmware
+[`bin/DST210_V0.2.0_APRE-210_v1.07.bin`](bin/DST210_V0.2.0_APRE-210_v1.07.bin): the FNIRSI
+application **V0.2.0** as FNIRSI publishes it (`APP_DST-210_V0.2.0_261104.bin`, in the firmware
 `.zip` from FNIRSI), with APRE-210 after it and one word of it changed (see *Making the update
 file*). This is the file that ran on the unit above.
 
@@ -236,25 +236,27 @@ settings page with the calibration are never written by APRE-210 or by the updat
 
 ## Making the update file
 
-The FNIRSI firmware is FNIRSI's: the ready-made file above holds V0.1.0 as FNIRSI publishes it.
+The FNIRSI firmware is FNIRSI's: the ready-made file above holds V0.2.0 as FNIRSI publishes it.
 `tools/210/make_update.py` puts an FNIRSI application together with the tester into one file for
 the FNIRSI USB update. It needs Python 3; nothing else.
 
 After a build of your own (see *Building*):
 
 ```
-python tools/210/make_update.py DST-210_Firmware_V0.1.0.zip
+python tools/210/make_update.py DST-210_Firmware_V0.2.0.zip
 ```
+
+The same build goes after V0.1.0: give the script that `.zip` instead.
 
 The result is in `update/`, under the same name as the FNIRSI file. Of the FNIRSI application only
 one word changes: the address through which its start-up code jumps to its main program now
 points to the tester. The tester checks RUN, then goes on to the FNIRSI program, or starts itself.
-It is placed after the FNIRSI application, from `0x0806B000`, and checks its own CRC at start
+It is placed after the FNIRSI application, from `0x08075000`, and checks its own CRC at start
 ("ok" in its menu). It reaches past `0x08080000`, into the second bank of the 1 MB flash the
 DST-210 has; the FNIRSI bootloader writes that bank too.
 
 The script finds that jump in any version, checks the file, and tells whether the version is one
-the tester has been tried with. If an FNIRSI application reaches past `0x0806B000`, it stops and
+the tester has been tried with. If an FNIRSI application reaches past `0x08075000`, it stops and
 gives the new address: set it in `platformio.ini` (`flash_offset` and `offset_address` under
 `[b210]`), build again, and run the script again. A version that has not been tried is at your own
 risk.
@@ -264,7 +266,7 @@ risk.
 The same sources build APRE-510 for the FNIRSI DSO-510 (`pio run -e flash_510`; the board's
 differences are under `BOARD_510`): the same menu without the DMM (the DSO-510 has no
 multimeter), with the battery under the connector and a calibration output in Settings, besides the
-generator. v1.06 runs on a DSO-510 next to FNIRSI V2.2.1. **Next to the FNIRSI firmware**, its update file is made from
+generator. v1.07 runs on a DSO-510 next to FNIRSI V2.2.1. **Next to the FNIRSI firmware**, its update file is made from
 the FNIRSI application (FNIRSI publishes V2.0.5 on its website) and a build of your own
 (`pio run -e flash_510`):
 
@@ -273,7 +275,7 @@ python tools/510/make_update.py APP_DSO-510_V2.0.5_250114.bin
 ```
 
 **On its own**, in the place of the FNIRSI application:
-[`bin/APRE-510_v1.06s_solo.bin`](bin/APRE-510_v1.06s_solo.bin), ready to put on, no FNIRSI file needed;
+[`bin/APRE-510_v1.07s_solo.bin`](bin/APRE-510_v1.07s_solo.bin), ready to put on, no FNIRSI file needed;
 this is the file that ran on a DSO-510. The unit then starts APRE-510 with the power key alone. **The
 FNIRSI oscilloscope and its signal generator are gone** until an FNIRSI file goes back on (V2.0.5 from the FNIRSI website, with or without
 APRE-510 next to it). Both go on as on the DST-210 (*Installing through the FNIRSI update*), the
@@ -292,7 +294,7 @@ cd aprecio
 pio run -e flash_210
 ```
 
-The result is `.pio/build/flash_210/firmware.bin`, the tester alone, linked at `0x0806B000`;
+The result is `.pio/build/flash_210/firmware.bin`, the tester alone, linked at `0x08075000`;
 `tools/210/make_update.py` uses it by default. It cannot be uploaded with a debugger: the unit's
 flash is read-protected, and the only way in is the FNIRSI update.
 
@@ -319,11 +321,11 @@ flash is read-protected, and the only way in is the FNIRSI update.
 
 Real RS232 lines have been recognised at 1200 through 115200 baud, 8N1, 8E1, 8O1 and 8N2, and
 Modbus RTU at 9600 8E1, with the verdict over USB in about 3 to 4 seconds; checked again with v0.88 on
-both units, and in part with v1.06.
+both units, and in part with v1.06 and v1.07.
 
 ## Licence
 
 The sources are under the [MIT licence](LICENSE). It does not cover what is not mine: the FNIRSI
-application inside `bin/DST210_V0.1.0_APRE-210_v1.06.bin`, the libraries the build downloads, and
+application inside `bin/DST210_V0.2.0_APRE-210_v1.07.bin`, the libraries the build downloads, and
 the fonts the large digits and letters are drawn from (Alte DIN 1451 Mittelschrift, and the ohm sign
 from Source Han Sans, SIL OFL), which keep their own terms.

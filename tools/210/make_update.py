@@ -15,7 +15,7 @@ The FNIRSI application is kept whole but for one word: the literal through
 which its Reset_Handler jumps to __main now points at the tester's way in
 (src/boot/BootStub.S). That goes on to the FNIRSI __main, whose address it
 gets from here, unless RUN is held at power-on. The tester is placed where it
-was linked (0x0806B000), after the application, 0xFF in between.
+was linked (0x08075000), after the application, 0xFF in between.
 
 Nothing is written to the unit. Going back: the FNIRSI file as it came, the
 same way.
@@ -33,6 +33,7 @@ BANK2 = 0x08080000
 # The versions this tester has been tried with on a unit, by SHA-256.
 TRIED = {
     '1277dc0fedacc1cf42971f1e84fca1c5cfcc4989323799da8e6d2dc7d0722f1a': 'V0.1.0 (APP_DST-210_V0.1.0_251030.bin)',
+    '0d8caf0456bfae53072599266cf0cf968173ca355411f9f44772d5bddb5a48da': 'V0.2.0 (APP_DST-210_V0.2.0_261104.bin)',
 }
 
 

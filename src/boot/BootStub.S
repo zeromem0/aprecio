@@ -5,7 +5,7 @@
  * SystemInit (which leaves the clock on HSI, PLL off, CFGR cleared, VTOR at
  * 0x08000000) and then jumps to __main through a literal (at 0x0800735C in
  * the DSO-510 V2.2.1, rebuilt: docs/copiere_v221.md; 0x0800733C in the
- * DST-210 V0.1.0, where this file comes from). make_update.py points that
+ * DST-210 V0.1.0, where this file comes from; 0x0800735C in its V0.2.0). make_update.py points that
  * literal here, and writes the address it held into t232_fnirsi_main below,
  * found through the record t232_link.
  *
