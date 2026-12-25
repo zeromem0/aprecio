@@ -320,3 +320,10 @@ flash is read-protected, and the only way in is the FNIRSI update.
 Real RS232 lines have been recognised at 1200 through 115200 baud, 8N1, 8E1, 8O1 and 8N2, and
 Modbus RTU at 9600 8E1, with the verdict over USB in about 3 to 4 seconds; checked again with v0.88 on
 both units, and in part with v1.06.
+
+## Licence
+
+The sources are under the [MIT licence](LICENSE). It does not cover what is not mine: the FNIRSI
+application inside `bin/DST210_V0.1.0_APRE-210_v1.06.bin`, the libraries the build downloads, and
+the fonts the large digits and letters are drawn from (Alte DIN 1451 Mittelschrift, and the ohm sign
+from Source Han Sans, SIL OFL), which keep their own terms.

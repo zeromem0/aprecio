@@ -9,6 +9,7 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE
 !/platformio.ini
 !/src/
 !/tools/
