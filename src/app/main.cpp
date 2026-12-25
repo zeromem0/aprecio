@@ -172,6 +172,7 @@ static Rs232::Format lockFmt;
 static volatile uint8_t snap = SNAP_OFF;
 static uint32_t snapBytes0 = 0;     // the count of characters when the message began
 static uint32_t snapRest = 0;       // samples gone by with no start bit in them
+static uint8_t  snapDemo = 0;       // captures to look at since the made-up message: its own, the one after
 
 
 // The waveform is drawn from a copy, not from the DMA buffer. A half lasts
@@ -192,6 +193,18 @@ static uint16_t snapFull = 0;       // what the capture holds; review() may show
 // Called with each block once it has been fed to the decoder, from wherever
 // that happened. A block that went by unread while the picture was being
 // filled leaves a gap, and the picture ends at what was kept before it.
+// After the made-up message the line itself is back: on TTL with nothing on
+// the probe (0 V) that is an edge with no character after it, and it would
+// take the message's picture off the screen. Asked of each capture that is
+// done; true: it was that one, and the next is waited for.
+static bool lineBack() {
+    if (!snapDemo || --snapDemo || Rs232::stats().bytes != snapBytes0) return false;
+    snapRest = 0;
+    snap     = SNAP_ARMED;
+    running  = true;
+    return true;
+}
+
 T232_RAM static void snapBlock(const uint16_t* s, uint16_t n, bool over) {
     uint16_t from = 0;
     bool started = Rs232::firstStart() >= 0;
@@ -607,6 +620,9 @@ static void simulateMessage() {
     uint32_t hz   = Acq::sampleRate();
     uint32_t baud = Rs232::fixedBaud() ? Rs232::fixedBaud()
                   : (st.locked && st.baud) ? st.baud : 9600;
+    // The frame the decoder has settled on: up to v0.97 always 8N1, which a
+    // tester on 7E1 read as "ArecioetrS3", and one on 8E1 learnt 8N1 from.
+    Rs232::Format f = Rs232::format();
     bool     inv  = Rs232::inverted();
     // RS232: the levels of the real adapter, about -9 V and +10 V, on the
     // range in force. TTL: 0 V and 3.3 V. The most sensitive ranges clip.
@@ -618,11 +634,40 @@ static void simulateMessage() {
     uint16_t mark  = (uint16_t)constrain(inv ? m9 : up, 16, 4000);
     uint16_t space = (uint16_t)constrain(inv ? p10 : zero, 16, 4000);
 
+    if (!f.decided) {
+        f.dataBits = 8; f.parity = 'N'; f.stopBits = 1;
+        if (!Rs232::fixedBaud()) baud = 9600;
+    }
+    const uint8_t frame = (uint8_t)(1 + f.dataBits + (f.parity != 'N') + f.stopBits);
+
     Acq::pause();                       // no real block may come in between
+    // No frame settled: what noise on the line taught the decoder goes (an
+    // adapter falling asleep; seen once on TTL, v1.02).
+    if (!f.decided) {
+        uint16_t th = Rs232::manualThreshold();
+        Rs232::reset();
+        Rs232::setThreshold(th);
+    }
     uint16_t blk[256];
     uint16_t ch = 0, bit = 0, noise = 1;
     uint32_t acc = 0, lead = 30;        // some rest first, for the start bit to stand out
     bool     sending = true;
+
+    // Rest for longer than two characters before the capture is on: the line
+    // itself may have stood the other way (TTL at 0 V), a character begun on
+    // it that would run into the message ("..RS232", v0.98).
+    drainDecoder();
+    snap = SNAP_OFF;
+    for (uint32_t k = 30u * hz / baud / 256u + 1u; k; k--) {
+        IWDG->KR = 0xAAAA;
+        for (uint16_t i = 0; i < 256; i++) blk[i] = (uint16_t)(mark + (i * 5u & 15u) - 8);
+        Rs232::feed(blk, 256, hz);
+    }
+    while (Rs232::read() >= 0) {}
+    snapBytes0 = Rs232::stats().bytes;
+    snapRest   = 0;
+    running    = true;
+    snap       = SNAP_ARMED;
 
     // Blocks until the capture says the message is over, which it does once
     // the line has rested after it. The guard is far beyond what that takes.
@@ -635,11 +680,13 @@ static void simulateMessage() {
             } else if (sending) {
                 uint8_t c = (uint8_t)MSG[ch];
                 if (bit == 0)      m = false;                   // start
-                else if (bit <= 8) m = ((c >> (bit - 1)) & 1) != 0;
+                else if (bit <= f.dataBits) m = ((c >> (bit - 1)) & 1) != 0;
+                else if (bit == f.dataBits + 1 && f.parity != 'N')
+                    m = (__builtin_popcount(c) & 1) == (f.parity == 'E');
                 acc += baud;
                 if (acc >= hz) {
                     acc -= hz;
-                    if (++bit >= 10) { bit = 0; if (MSG[++ch] == 0) sending = false; }
+                    if (++bit >= frame) { bit = 0; if (MSG[++ch] == 0) sending = false; }
                 }
             }
             noise = (uint16_t)(noise * 1103u + 12345u);
@@ -649,6 +696,7 @@ static void simulateMessage() {
         snapBlock(blk, 256, false);
     }
 
+    snapDemo = 2;
     Acq::discard();                     // what the converter did meanwhile is not wanted
     Acq::resume();
 }
@@ -795,6 +843,29 @@ static bool    inspInverted;
 // last view goes back to it.
 static bool    fromInsp;
 
+// What the tester was set to by hand, while it works on what AprecID found or
+// at the menu's "9600 8N1": opened from the menu as "RS232 Tester" it goes
+// back to it. Up to v0.97 the polarity, speed and range of the last hand-over
+// stayed: after a TTL line an RS232 one was read upside down, as rubbish.
+static struct { bool lent, inv; uint8_t speed, rate, range; } own;
+static void lendTester(bool inv, uint8_t range) {
+    if (own.lent) return;
+    own.lent = true; own.inv = inv; own.range = range;
+    own.speed = speedMode == SPEED_LOCK ? (uint8_t)SPEED_AUTO : speedMode;      // lockBaud may be another by then
+    own.rate = rateIdx;
+}
+static void takeTesterBack() {
+    fromInsp = false;
+    if (!own.lent) return;
+    own.lent = false;
+    Rs232::setInverted(own.inv);
+    Frontend::setRange(own.range);
+    speedMode = own.speed; rateIdx = own.rate;
+    snap = SNAP_OFF;
+    running = true;
+    applySpeedMode();
+}
+
 // With Demo on (Settings), the inspector's own made-up lines (DemoSig.cpp),
 // fetched by its loop: no block function, so nothing from the converter
 // reaches it through the interrupt.
@@ -872,6 +943,7 @@ static void scopeLeave() {
 // read as rubbish until left (apre-510 v0.10).
 static void inspToTester(uint8_t mode) {
     const Insp::Found& f = Insp::found();
+    lendTester(inspInverted, inspRange);
     Rs232::setInverted(f.inverted);
     speedMode = SPEED_AUTO;
     for (uint8_t i = 0; i < sizeof(RATES) / sizeof(RATES[0]); i++)
@@ -889,6 +961,7 @@ static void inspToTester(uint8_t mode) {
 static void testerLeave() {
     if (displayMode == MODE_HEALTH) healthLeave();
     Acq::pause();
+    drainDecoder();                     // or AprecID, next, sends them as read there
 }
 
 #ifdef DMM_APP
@@ -952,6 +1025,7 @@ static void enterApp(uint8_t a) {
 // takes what it needs.
 static void go(uint8_t to) {
     leaveApp(app, to);
+    if (to == APP_TESTER) takeTesterBack();
     enterApp(to);
 }
 
@@ -1038,7 +1112,6 @@ static bool switchApp(const char* line) {
                  : 0xFF;
     if (want == 0xFF || app == APP_TTL) return false;
     if (app == want) return true;
-    if (want == APP_TESTER) fromInsp = false;
     go(want);
     return true;
 }
@@ -1059,6 +1132,7 @@ static bool command(const char* what, const char* line) {
         char w[12] = "";
         Link::field(line, "what", w, sizeof(w));
         if (!strcmp(w, "insp")) { Link::sendResult(); return true; }
+        if (!strcmp(w, "hello")) { Link::greet(); return true; }
         char b[200];
         stateJson(b, sizeof(b));
         Link::send(b);
@@ -1345,9 +1419,12 @@ void loop() {
     // FNIRSI firmware does it (DST-210 0x0801DB98, DSO-510 0x0801B7FC): the power hold low.
     // The key itself keeps the power on until it is let go, so the watchdog
     // is fed till then; a reset would start FNIRSI.
+    // Since when: never 0 and never later than now. As millis() | 1 it was a
+    // millisecond ahead half of the time, and a loop back here within that
+    // millisecond (the DMM, the Logger) took a short press for two seconds.
     static uint32_t powerSince = 0;
     if (!Pins::read(PIN_POWER_KEY)) {
-        if (!powerSince) powerSince = millis() | 1;
+        if (!powerSince) powerSince = (millis() - 1) | 1;
         else if (millis() - powerSince > 2000) powerOff();
     } else {
         powerSince = 0;
@@ -1387,18 +1464,19 @@ void loop() {
         case APP_MENU: {
             int8_t pick = Menu::poll(tft);
             if (pick < 0) break;
-            if (pick == Menu::ITEM_TESTER)    { fromInsp = false; go(APP_TESTER); }
+            if (pick == Menu::ITEM_TESTER)    go(APP_TESTER);
             else if (pick == Menu::ITEM_INSP) go(APP_INSP);
             else if (pick == Menu::ITEM_LOCK) {
                 // the tester held at 9600 8N1 (L): nothing learnt, the shape
                 // is not taken from the line
-                fromInsp = false;
+                takeTesterBack();
+                lendTester(Rs232::inverted(), Frontend::range());
                 lockBaud = 9600;
                 lockFmt.dataBits = 8; lockFmt.parity = 'N'; lockFmt.stopBits = 1;
                 speedMode = SPEED_LOCK;
                 applySpeedMode();
                 updateStatusBar();
-                go(APP_TESTER);
+                enterApp(APP_TESTER);
             }
             else if (pick == Menu::ITEM_SET)  go(APP_SET);
             else if (pick == Menu::ITEM_LOG)  go(APP_LOG);
@@ -1526,7 +1604,7 @@ static bool testerLoop() {
     }
     }
 
-    if (snap == SNAP_DONE) showSnap();
+    if (snap == SNAP_DONE && !lineBack()) showSnap();
 
     // MODE changes the view; held while a capture is awaited, it sends the
     // made-up message below instead of waiting for a real one.
@@ -1540,7 +1618,7 @@ static bool testerLoop() {
     }
     if (mode == Keys::SHORT) {
         setMode(nextMode(displayMode));
-    } else if (mode == Keys::LONG && snap == SNAP_ARMED) {
+    } else if (mode == Keys::LONG && (snap == SNAP_ARMED || snap == SNAP_FILL || snap == SNAP_TAIL)) {
         simulateMessage();
     }
 

@@ -7,6 +7,7 @@
 #include "MeterView.h"
 #include "Dmm.h"
 #include "Meter.h"
+#include "Link.h"
 #include "Theme.h"
 #include "Keys.h"
 #include "Din.h"
@@ -28,7 +29,7 @@ static char     g_main[12], g_unit[6], g_sec[12]; // what is on the screen, draw
 static int16_t  g_barX = -1;
 static int32_t  g_scaleOf = -1;
 static uint8_t  g_scaleAc = 0xFF, g_pos = 0xFF;
-static bool     g_bolt;
+static bool     g_bolt, g_probe;
 
 static int16_t textW(Din::Size s, const char* t) {
     int16_t w = 0;
@@ -53,6 +54,12 @@ static void status(Lcd& tft) {
     tft.setCursor(40, Theme::BAR_TEXT_Y);
     tft.setTextColor(TH.barHi, TH.bar);          // the bar's own colour that stands apart: the trace's is lost on some themes
     tft.print(Dmm::positionName(Meter::position()));
+    if (Meter::position() == 7) {                 // whose temperature it is
+        tft.setTextColor(TH.barText, TH.bar);
+        tft.setCursor(130, Theme::BAR_TEXT_Y);
+        tft.print(r.probe ? "DS18B20" : "inside the case");
+    }
+    g_probe = r.probe;
     if (r.num && Dmm::ranged()) {                 // the chip's range, as its full scale: "Auto  20 VDC"
         tft.setTextColor(TH.barText, TH.bar);
         tft.setCursor(130, Theme::BAR_TEXT_Y);
@@ -92,7 +99,7 @@ static void bolt(Lcd& tft, bool on) {
 // MAIN_R, so the figures stay put as the value changes
 static void mainReading(Lcd& tft, const char* t, const char* unit) {
     if (strcmp(t, g_main)) {
-        tft.fillRect(26, MAIN_Y - 2, MAIN_R - 26 + 2, 56, TH.bg);
+        tft.fillRect(25, MAIN_Y - 2, MAIN_R - 25 + 2, 56, TH.bg);   // from the bolt's edge: a minus reaches x 25
         int16_t w = 0;
         for (const char* p = t; *p; p++) w += (*p >= '0' && *p <= '9') ? g_digitW : Din::advance(Din::HUGE, *p);
         int16_t x = (int16_t)(MAIN_R - w);
@@ -227,6 +234,13 @@ static void show(Lcd& tft, bool all) {
     mainReading(tft, m, unit);
     // the second reading: on AC the frequency; a word of the chip's ("AUto")
     if (r.ac == Meter::AC && r.hz) { char h[8]; snprintf(h, sizeof(h), "%u", r.hz); second(tft, h, "Hz"); }
+    else if (int16_t raw = 0; r.seq && !r.num && !r.ol && Meter::position() == 1 && Link::probe(raw)) {
+        // AUto with nothing on the terminals: the room's temperature meanwhile
+        long t = ((raw < 0 ? -(long)raw : raw) * 10 + 8) / 16;
+        char b[8];
+        snprintf(b, sizeof(b), "%s%ld.%ld", raw < 0 && t ? "-" : "", t / 10, t % 10);
+        second(tft, b, "`C");
+    }
     else if (r.seq && !r.num && !r.ol) {
         const char* s = r.lcd;
         while (*s == ' ') s++;
@@ -236,6 +250,7 @@ static void show(Lcd& tft, bool all) {
     bool dc = r.ac == Meter::DC;
     int32_t fs = r.num ? Dmm::fullScale() : 2;
     if (all || fs != g_scaleOf || (uint8_t)dc != g_scaleAc) { scale(tft, fs, dc); g_scaleOf = fs; g_scaleAc = dc; status(tft); }
+    else if (r.probe != g_probe) status(tft);
     graph(tft, r, dc);
     bool h = Dmm::hazard();
     if (all || h != g_bolt) bolt(tft, h);

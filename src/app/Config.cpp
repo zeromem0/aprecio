@@ -28,7 +28,7 @@ static const uint8_t     AUTOOFF_MIN[NAUTOOFF]  = { 0, 10, 30 };
 static const char* const AUTOOFF_NAME[NAUTOOFF] = { "off", "10 min", "30 min" };
 static const char* const START_NAME[]           = { "AprecID", "Menu", "Demo", "Logger", "Game", "DMM" };   // the first NSTART
 static const char* const CAL_NAME[NCAL]         = { "1 kHz", "TTL 9600", "off" };
-static const char* const GEN_NAME[NGEN]         = { "off", "sine 1 kHz", "square 1 kHz", "triangle 1 kHz", "sine 50 Hz" };
+static const char* const GEN_NAME[NGEN]         = { "off", "sine 1 kHz", "square 1 kHz", "triangle 1 kHz", "sine 50 Hz", "TTL 9600 8N1" };
 
 uint8_t format  = Export::DUMP;
 uint8_t block   = 0;

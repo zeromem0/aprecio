@@ -35,19 +35,70 @@ void begin() {
     sync();
 }
 
-static uint32_t g_injUntil[COUNT];     // a key from USB, down till then (0: none)
+// Keys from USB. Every press is one of its own: those that come while the key is
+// still down wait their turn, with the key seen up between two (three clicks in
+// a quarter of a second were one long press, v0.95). The times run from when
+// the key is looked at, so that a press which comes while a screen is being
+// drawn is not over before anything looks. One nothing looks at (a key the
+// screen has no use for) is dropped: it must not go off in the next screen.
+static const uint8_t  INJ_KEYS = 4, INJ_MAX = 5;     // keys at a time, presses waiting on each
+static const uint32_t INJ_GAP_MS = SETTLE_MS + 20, INJ_OLD_MS = 1500;
+enum { INJ_FREE, INJ_UP, INJ_READY, INJ_DOWN };     // READY: seen up past the gap, the next look starts one
+struct Inj {
+    uint32_t t;                         // DOWN: down till then; UP, READY: since then
+    uint32_t seen;                      // the last press asked for, or the last look
+    uint8_t  st, key, n;
+    uint8_t  ms20[INJ_MAX];             // how long each lasts, in 20 ms
+};
+static Inj g_inj[INJ_KEYS];
+
+static Inj* injOf(uint8_t k, uint32_t now) {
+    for (Inj& q : g_inj) {
+        if (q.st != INJ_FREE && now - q.seen > INJ_OLD_MS) q.st = INJ_FREE;
+        if (q.st != INJ_FREE && q.key == k) return &q;
+    }
+    return nullptr;
+}
 
 void inject(uint8_t k, uint16_t ms) {
-    if (k < COUNT) g_injUntil[k] = (millis() + ms) | 1;
+    if (k >= COUNT) return;
+    uint32_t now = millis();
+    Inj* q = injOf(k, now);
+    if (!q) {
+        for (Inj& e : g_inj) if (e.st == INJ_FREE) { q = &e; break; }
+        if (!q) return;
+        q->st = INJ_UP; q->t = now; q->key = k; q->n = 0;
+    }
+    q->seen = now;
+    if (q->n < INJ_MAX) q->ms20[q->n++] = (uint8_t)((ms + 19) / 20);
+}
+
+static bool injected(uint8_t k) {
+    uint32_t now = millis();
+    Inj* q = injOf(k, now);
+    if (!q) return false;
+    q->seen = now;
+    if (q->st == INJ_DOWN) {
+        if ((int32_t)(q->t - now) > 0) return true;
+        q->st = q->n ? INJ_UP : INJ_FREE;
+        q->t = now;
+        return false;
+    }
+    if (q->st == INJ_UP) {
+        if (now - q->t >= INJ_GAP_MS) { q->st = INJ_READY; q->t = now; }
+        return false;
+    }
+    if (now - q->t < 2) return false;
+    q->st = INJ_DOWN;
+    q->t = now + q->ms20[0] * 20u;
+    q->n--;
+    for (uint8_t i = 0; i < q->n; i++) q->ms20[i] = q->ms20[i + 1];
+    return true;
 }
 
 bool down(uint8_t k) {
     if (k >= COUNT) return false;
-    if (g_injUntil[k]) {
-        if ((int32_t)(g_injUntil[k] - millis()) > 0) return true;
-        g_injUntil[k] = 0;
-    }
-    return !Pins::read(PIN[k]);
+    return injected(k) || !Pins::read(PIN[k]);
 }
 
 // Every key is taken as down this moment, whatever it reads: the press that
@@ -64,6 +115,8 @@ void sync() {
         g_held[k]  = false;
         g_fired[k] = false;
     }
+    // one from USB still to come waits till this screen has seen the key up
+    for (Inj& q : g_inj) if (q.st == INJ_READY || q.st == INJ_UP) { q.st = INJ_UP; q.t = q.seen = now; }
 }
 
 bool hit(uint8_t k) {

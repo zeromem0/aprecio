@@ -643,7 +643,7 @@ static void plot(Lcd& tft) {
     if (ly == g_lyWas) return;
     if (g_lyWas >= 0) tft.fillRect(PW + 2, PY + g_lyWas - 4, 5, 9, TH.bg);
     g_lyWas = ly;
-    for (int16_t d = 0; d < 5; d++) tft.drawFastVLine(PW + 2 + d, PY + ly - (4 - d), 2 * (4 - d) + 1, TH.mark);
+    for (int16_t d = 0; d < 5; d++) tft.drawFastVLine(PW + 2 + d, PY + ly - d, 2 * d + 1, TH.mark);     // its point to the signal
 }
 
 static void showStopped() {
@@ -702,6 +702,8 @@ static bool onlyNoise() {
 #if defined(BOARD_510)
     if (Frontend::range() == 0)      { whole = 120; most = 28; }
     else if (Frontend::range() == 1) { whole = 50;  most = 14; }
+#else
+    if (Frontend::range() == 0)      { whole = 80;  most = 20; }     // 57 from end to end once (2026-12-21)
 #endif
     if (g_hi - g_lo >= whole) return false;
     uint16_t n[256] = { 0 };

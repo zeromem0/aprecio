@@ -85,7 +85,10 @@ static void drawRow(Lcd& tft, uint8_t r) {
 #endif
 #ifdef LINK_UART3
         case ROW_WIFI:
-            tft.print(Config::wifi ? "on" : "off");
+            // its address once it is on the home network (15 characters just fit)
+            tft.setTextWrap(false);
+            tft.print(!Config::wifi ? "off" : *Link::wifiIp() ? Link::wifiIp() : "on");
+            tft.setTextWrap(true);
             break;
 #endif
 #ifdef HAS_GEN_ROW
@@ -185,9 +188,12 @@ static void drawNote(Lcd& tft) {
 #ifdef LINK_UART3
         case ROW_WIFI:
             if (Config::wifi) {
-                tft.print("network "); tft.print(Link::wifiName()); tft.print(", page at 192.168.4.1");
+                if (*Link::wifiIp()) { tft.print("home network: page at "); tft.print(Link::wifiIp()); }
+                else                   tft.print("home network: not joined (yet: up to 15 s)");
                 tft.setCursor(ROW_X + 6, NOTE_Y + 14);
-                tft.print("the name: 192.168.4.1/wifi; off: no current");
+                tft.print("network "); tft.print(Link::wifiName());
+                tft.setCursor(ROW_X + 6, NOTE_Y + 28);
+                tft.print("page at 192.168.4.1, settings at /wifi");
             } else {
                 tft.print("Wi-Fi bridge off (at every power-on)");
             }
@@ -197,6 +203,10 @@ static void drawNote(Lcd& tft) {
         case ROW_GEN:
             if (Config::genOut == Config::GEN_OFF) {
                 tft.print("the generator output: held at 0 V");
+            } else if (Config::genOut == Config::GEN_TTL) {
+                tft.print("the generator output: a test line for the");
+                tft.setCursor(ROW_X + 6, NOTE_Y + 14);
+                tft.print("probe, 0 to 3 V, a text over and over");
             } else {
                 tft.print("the generator output: about 0.1 to 3.0 V,");
                 tft.setCursor(ROW_X + 6, NOTE_Y + 14);
@@ -299,6 +309,14 @@ static void step(int8_t d) {
 
 uint8_t poll(Lcd& tft) {
     uint8_t was = g_row;
+#ifdef LINK_UART3
+    static char ip[16];                     // the bridge's address, shown as soon as it comes
+    if (strcmp(ip, Link::wifiIp())) {
+        strcpy(ip, Link::wifiIp());
+        drawRow(tft, ROW_WIFI);
+        if (g_row == ROW_WIFI) drawNote(tft);
+    }
+#endif
     if (Keys::hit(Keys::UP))   g_row = (uint8_t)((g_row + NROW - 1) % NROW);   // round, as the main menu
     if (Keys::hit(Keys::DOWN)) g_row = (uint8_t)((g_row + 1) % NROW);
     if (g_row != was) { g_erased = false; drawRow(tft, was); drawRow(tft, g_row); drawNote(tft); }

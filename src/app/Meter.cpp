@@ -213,10 +213,23 @@ static void report(const uint8_t* f) {
     uint8_t dp = (f[3] & 0x10) ? 3 : (f[4] & 0x10) ? 2 : (f[5] & 0x10) ? 1 : 0;
     if (f[8] & 0x80) dp = 4;                         // byte 8 (0x200046E1 in FNIRSI), not 10
     bool neg = f[2] & 0x10;
+    // On the temperature position the chip measures itself, the inside of the
+    // case. With a DS18B20 on the Wi-Fi bridge (Link::probe) its reading takes
+    // that one's place, in tenths, at the chip's own pace.
+    int16_t raw;
+    g_val.probe = g_pos == 7 && Link::probe(raw);
+    if (g_val.probe) {
+        neg = raw < 0;
+        n   = ((neg ? -(long)raw : raw) * 10 + 8) / 16;
+        if (!n) neg = false;
+        dp  = 1;
+        num = true;
+        snprintf(dig, sizeof(dig), "%4ld", n);
+    }
     g_val.seq++;
     g_val.ms  = millis();
     g_val.num = num;
-    g_val.ol  = dig[1] == '0' && dig[2] == 'L';
+    g_val.ol  = !g_val.probe && dig[1] == '0' && dig[2] == 'L';
     g_val.n   = neg ? -n : n;
     g_val.dp  = dp;
     // the unit, as FNIRSI picks its label (0x08031190, the table at
@@ -261,10 +274,11 @@ static void report(const uint8_t* f) {
     g_val.ac = (f[2] & 0x02) ? DC : (f[2] & 0x01) ? AC : 0;
     g_val.hz = g_val.ac == AC ? (uint16_t)((f[10] << 8) | f[11]) : 0;
     snprintf(g_val.lcd, sizeof(g_val.lcd), "%s%s", neg ? "-" : "", dig);
-    char b[220];
-    snprintf(b, sizeof(b), "{\"t\":\"meter\",\"pos\":%u,\"d\":\"%s\",\"lcd\":\"%s%s\",\"count\":%ld,\"dp\":%u,\"num\":%s,\"unit\":\"%s\",\"ac\":\"%s\",\"hz\":%u}",
+    char b[240];
+    snprintf(b, sizeof(b), "{\"t\":\"meter\",\"pos\":%u,\"d\":\"%s\",\"lcd\":\"%s%s\",\"count\":%ld,\"dp\":%u,\"num\":%s,\"unit\":\"%s\",\"ac\":\"%s\",\"hz\":%u%s}",
              g_pos, hex, neg ? "-" : "", dig, neg ? -n : n, dp, num ? "true" : "false", u,
-             g_val.ac == AC ? "AC" : g_val.ac == DC ? "DC" : "", g_val.hz);
+             g_val.ac == AC ? "AC" : g_val.ac == DC ? "DC" : "", g_val.hz,
+             g_val.probe ? ",\"src\":\"ds18b20\"" : "");
     Link::send(b);
 }
 

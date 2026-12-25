@@ -66,7 +66,7 @@ void poll() {
     g_vdda = (uint16_t)(VREF_MV * 4095 / ref);
     uint16_t now = (uint16_t)(raw * 2 * VREF_MV / ref);
     g_mv = g_mv ? (uint16_t)((g_mv * 3u + now) / 4u) : now;
-    if (g_mv >= SANE_MV && g_mv < LOW_MV) { if (!g_lowSince) g_lowSince = millis() | 1; }
+    if (g_mv >= SANE_MV && g_mv < LOW_MV) { if (!g_lowSince) g_lowSince = (millis() - 1) | 1; }
     else g_lowSince = 0;
 }
 

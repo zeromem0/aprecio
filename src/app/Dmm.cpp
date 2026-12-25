@@ -94,7 +94,8 @@ void poll() {
     if (pos != g_r.pos) { g_r.pos = pos; clear(); }
     if (v.seq == g_seq) return;
     g_seq = v.seq;
-    if (v.ac != g_r.ac) clear();
+    if (v.ac != g_r.ac || v.probe != g_r.probe) clear();
+    g_r.probe = v.probe;
     g_r.seq++;
     g_r.num = v.num;
     g_r.ol  = v.ol;

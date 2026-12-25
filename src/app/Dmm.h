@@ -21,6 +21,7 @@ struct Reading {
     uint8_t  ac;         // Meter::AC, Meter::DC or 0
     uint16_t hz;         // on AC: the frequency
     char     unit[6];    // as shown: "VAC", "mVDC", "|ADC", "k~", "kHz", "`C" (` degree, | micro, ~ ohm), ""
+    bool     probe;      // temperature off the DS18B20 (Meter.h)
     char     lcd[6];     // the chip's LCD as text, for the words
 };
 

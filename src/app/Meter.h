@@ -40,6 +40,7 @@ struct Value {
     uint8_t  ac;        // the LCD's sign: 0 none, DC or AC (b2 bit 1, bit 0)
     uint16_t hz;        // on AC the frequency the chip sends in b10-b11; 0 else
     char     lcd[6];    // what the chip's LCD shows, the minus included
+    bool     probe;     // temperature: from the DS18B20 on the Wi-Fi bridge, not the chip's own (the inside of the case)
 };
 const uint8_t DC = 1, AC = 2;
 // The AC word of a position (V 050D, mA 0516, A 0515), as OK sends it in

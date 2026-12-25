@@ -30,6 +30,7 @@ void rx(uint8_t c, const char* src);    // a byte read off the line: "tester", "
 void result(const char* json);          // an inspector result; kept, sent again on opening
 void state(const char* json);           // the state; sent when it differs from the last
 void send(const char* json);            // any other whole message, if a page listens
+void greet();                           // hello and the theme again ("get", "what": "hello")
 void sendResult();                      // the last result again (a page asked for it)
 void liveScreen(bool on);               // the screen read a row at a time: the RAM above 64 kB is in use
 uint16_t room();                        // bytes free in the queue to the PC; 0 with no page listening
@@ -67,6 +68,10 @@ struct Json {
 
 #ifdef LINK_UART3
 const char* wifiName();       // the Wi-Fi bridge's network, as it said last
+const char* wifiIp();         // its address on the home network; "" when not on one
+bool probe(int16_t& raw);     // the thermometer on the bridge (DS18B20), in 1/16 C; false: none heard lately
+#else
+inline bool probe(int16_t&) { return false; }
 #endif
 }
 

@@ -330,7 +330,11 @@ static char* b64bytes(char* p, const uint8_t* s, uint16_t n) {
 
 static void sendScreen() {
     static uint16_t row[320];
+#ifdef RAM_RUN
     static uint8_t  runs[320 * 3];
+#else
+    uint8_t runs[320 * 3];              // on the stack, which is not in the 64 kB (BootStub.S): there is no room to spare
+#endif
     for (uint8_t k = 0; k < 8 && g_scrY >= 0; k++) {             // a few rows a turn
         if (Q_SIZE - used() < 1500) return;                       // a row is at most ~1.3 kB
 #ifdef SCREEN_GRABBED
@@ -391,6 +395,18 @@ int32_t fieldNum(const char* line, const char* key, int32_t missing) {
 // 10 s: {"t":"wifi","name":...}); edited on its page.
 static char g_wifiName[33] = "Apreciometru";
 const char* wifiName() { return g_wifiName; }
+// Its address on the home network ("ip" in the same message), and the
+// thermometer on it ({"t":"temp","raw":<1/16 C>}, every 2 s). Both are let go
+// when the bridge has not said them for a while: it joins a network with its
+// loop stopped, for up to 15 s.
+static char     g_wifiIp[16];
+static uint32_t g_wifiMs, g_probeMs;
+static int16_t  g_probe;
+const char* wifiIp() { return Config::wifi && millis() - g_wifiMs < 30000 ? g_wifiIp : ""; }
+bool probe(int16_t& raw) {
+    raw = g_probe;
+    return g_probeMs && millis() - g_probeMs < 20000;
+}
 #endif
 
 static void command(const char* line) {
@@ -400,6 +416,13 @@ static void command(const char* line) {
     if (!strcmp(t, "wifi")) {                       // from the bridge, not the page: no ack
         char n[33];
         if (field(line, "name", n, sizeof(n)) && n[0]) strcpy(g_wifiName, n);
+        if (!field(line, "ip", g_wifiIp, sizeof(g_wifiIp))) g_wifiIp[0] = 0;
+        g_wifiMs = millis();
+        return;
+    }
+    if (!strcmp(t, "temp")) {
+        int32_t r = fieldNum(line, "raw", INT16_MIN);
+        if (r >= -55 * 16 && r <= 125 * 16) { g_probe = (int16_t)r; g_probeMs = millis() ? millis() : 1; }
         return;
     }
 #endif
@@ -451,6 +474,16 @@ static void readCommands() {
 // --- the turn of the loop ---------------------------------------------------------
 static uint32_t g_tickMs;
 
+static const char HELLO[] = "{\"t\":\"hello\",\"proto\":1,\"dev\":\"" DEV_NAME "\",\"fw\":\"" FW_NAME " " FW_VERSION "\",\"bits\":8,"
+    "\"caps\":[\"bytes\",\"insp\",\"frame\",\"wave\",\"state\",\"cmd\",\"theme\",\"app\",\"screen\",\"key\"]}";
+
+// who it is and the theme again, for a page that came later (the bridge
+// restarted while the instrument went on); "n" goes on counting
+void greet() {
+    put(HELLO);
+    sendTheme();
+}
+
 void poll() {
     if (g_rawN && millis() - g_rawMs >= 100) endRaw();
 #ifdef LINK_UART3
@@ -470,8 +503,7 @@ void poll() {
         g_openMs = 0;
         g_n = 0;
         g_lost = 0;
-        put("{\"t\":\"hello\",\"proto\":1,\"dev\":\"" DEV_NAME "\",\"fw\":\"" FW_NAME " " FW_VERSION "\",\"bits\":8,"
-            "\"caps\":[\"bytes\",\"insp\",\"frame\",\"wave\",\"state\",\"cmd\",\"theme\",\"app\",\"screen\",\"key\"]}");
+        put(HELLO);
         if (g_last[0]) put(g_last);
         if (g_state[0]) put(g_state);
         sendTheme();

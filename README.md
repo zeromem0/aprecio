@@ -40,7 +40,7 @@ The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one pa
 - **The official firmware stays.** APRE-210 is added next to it; the unit starts the FNIRSI
   firmware as before, and APRE-210 only when RUN is held at power-on.
 - **The FNIRSI bootloader is never touched**, neither by the update file nor by APRE-210, and the
-  update itself is FNIRSI's own (MODE held at power-on). So the unit can always be put back: the
+  update itself is FNIRSI's own (MODE held as it starts). So the unit can always be put back: the
   same steps with the original FNIRSI file.
 - **The calibration is never touched**: neither the scope's settings page nor the multimeter
   chip's. APRE-210 only reads the scope's calibration, and sends the multimeter only what the
@@ -130,8 +130,10 @@ The same as a video: [`docs/demo.mp4`](docs/demo.mp4). All the screens on one pa
   square or a triangle at 1 kHz, or a sine at 50 Hz. It stays on in the other apps, so the probe can
   look at it in the scope. *Off* holds the output at 0 V. The FNIRSI generator, with its other waves
   and settings, is in the FNIRSI firmware as before.
-- **Settings**, kept in flash: colour theme (twelve, the last one *DMM*: pale blue-grey,
-  anthracite, burgundy), auto off (off, 10 or 30 minutes), hands-off, what it starts on (AprecID,
+- **Wi-Fi** (DST-210): in the works, through an ESP32-C3 added inside; without it the Wi-Fi row in
+  Settings does nothing.
+- **Settings**, kept in flash: colour theme (thirteen, among them *DMM*: pale blue-grey,
+  anthracite, burgundy, and *Vintage*: an old panel meter's cream, sage green and red), auto off (off, 10 or 30 minutes), hands-off, what it starts on (AprecID,
   the menu, a demo on made-up lines, the Logger, the game or the DMM), the generator, and erasing the
   tester's buffer.
 - **USB:** the instrument's own USB socket is a serial port (USB CDC). The results go to the
@@ -214,14 +216,16 @@ the buffer.
 ## Installing through the FNIRSI update
 
 The ready-made update file is
-[`bin/DST210_V0.1.0_APRE-210_v0.88.bin`](bin/DST210_V0.1.0_APRE-210_v0.88.bin): the FNIRSI
+[`bin/DST210_V0.1.0_APRE-210_v1.06.bin`](bin/DST210_V0.1.0_APRE-210_v1.06.bin): the FNIRSI
 application **V0.1.0** as FNIRSI publishes it (`APP_DST-210_V0.1.0_251030.bin`, in the firmware
 `.zip` from FNIRSI), with APRE-210 after it and one word of it changed (see *Making the update
 file*). This is the file that ran on the unit above.
 
-1. Switch the unit off and connect it to a Windows 10/11 PC with a USB **data** cable.
-2. **Hold MODE and switch it on.** The unit shows *Firmware Upgrade*, and a USB drive named
-   *DST-210* appears.
+1. Switch the unit off, with the USB cable **not** connected.
+2. **Hold MODE and plug in the USB cable** (a **data** cable, from a Windows 10/11 PC). The unit
+   goes straight to *Firmware Upgrade*, and a USB drive named *DST-210* appears. POWER is not
+   needed. With the cable already connected and the unit running: hold MODE, hold POWER until the
+   unit switches off, then release POWER.
 3. Copy the update file into its `Upgrade file` folder (as Explorer copies it: drag and drop).
    The unit writes it and switches off.
 4. **Hold RUN and switch it on:** APRE-210. Switched on normally, the unit starts the FNIRSI
@@ -260,7 +264,7 @@ risk.
 The same sources build APRE-510 for the FNIRSI DSO-510 (`pio run -e flash_510`; the board's
 differences are under `BOARD_510`): the same menu without the DMM (the DSO-510 has no
 multimeter), with the battery under the connector and a calibration output in Settings, besides the
-generator. v0.88 runs on a DSO-510 next to FNIRSI V2.2.1. **Next to the FNIRSI firmware**, its update file is made from
+generator. v1.06 runs on a DSO-510 next to FNIRSI V2.2.1. **Next to the FNIRSI firmware**, its update file is made from
 the FNIRSI application (FNIRSI publishes V2.0.5 on its website) and a build of your own
 (`pio run -e flash_510`):
 
@@ -269,7 +273,7 @@ python tools/510/make_update.py APP_DSO-510_V2.0.5_250114.bin
 ```
 
 **On its own**, in the place of the FNIRSI application:
-[`bin/APRE-510_v0.88s_solo.bin`](bin/APRE-510_v0.88s_solo.bin), ready to put on, no FNIRSI file needed;
+[`bin/APRE-510_v1.06s_solo.bin`](bin/APRE-510_v1.06s_solo.bin), ready to put on, no FNIRSI file needed;
 this is the file that ran on a DSO-510. The unit then starts APRE-510 with the power key alone. **The
 FNIRSI oscilloscope and its signal generator are gone** until an FNIRSI file goes back on (V2.0.5 from the FNIRSI website, with or without
 APRE-510 next to it). Both go on as on the DST-210 (*Installing through the FNIRSI update*), the
@@ -315,4 +319,4 @@ flash is read-protected, and the only way in is the FNIRSI update.
 
 Real RS232 lines have been recognised at 1200 through 115200 baud, 8N1, 8E1, 8O1 and 8N2, and
 Modbus RTU at 9600 8E1, with the verdict over USB in about 3 to 4 seconds; checked again with v0.88 on
-both units.
+both units, and in part with v1.06.

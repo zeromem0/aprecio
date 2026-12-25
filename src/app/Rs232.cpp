@@ -99,6 +99,10 @@ static uint16_t g_excluded;                 // shapes that failed their try: out
 static uint8_t  g_chkN, g_chkBad;           // frames since the last check, and bad ones
 static uint8_t  g_framesSeen;               // frames since learning began
 static bool     g_decided;
+// Characters in a row whose eight bits hold one parity, once settled on eight
+// bits and none (parityIn8()).
+static uint8_t  g_parRun, g_parOdd, g_parHigh, g_parCtl;
+static uint32_t g_parSeen;                  // which values, by their low five bits
 static uint8_t  g_fmtIdx;
 static bool     g_pend;                     // a frame the window was too short for (finishFrame())
 static uint16_t g_pendBits;
@@ -199,6 +203,7 @@ static void relearnFormat() {
     g_framesSeen = 0; g_decided = false; g_fmtIdx = 5;   // 8N1 until shown otherwise
     g_wantBits = 9;      // 8N1 and 7E1 both, the usual two
     g_chkN = 0; g_chkBad = 0;
+    g_parRun = 0;
 }
 
 // Forget the speed and the shape but not the levels.
@@ -243,8 +248,10 @@ bool     isStandard(uint32_t baud) {
 }
 uint32_t fixedBaud() { return g_fixedBaud; }
 
+static void atRest();
 void reset() {
     relearn();
+    atRest();
     g_markN = 0; g_byteN = 0;
     v_markN = 0; v_byteN = 0;
     g_lo = 4095; g_hi = 0;
@@ -260,7 +267,11 @@ void setThreshold(uint16_t counts) {
 uint16_t manualThreshold() { return g_thManual; }
 uint16_t zeroCounts() { return ADC_ZERO; }
 
-void setInverted(bool inv) { g_inverted = inv; }
+// The line is taken to rest until samples say otherwise. The level kept from
+// the other polarity read as a start bit just ahead of the next message, and
+// its first ten characters came out wrong (OK in the tester, up to v0.99).
+static void atRest() { g_one = true; g_rawHigh = !g_inverted; }
+void setInverted(bool inv) { if (inv != g_inverted) { g_inverted = inv; atRest(); } }
 void setZeroCross(bool on) { g_zeroCross = on; }
 
 static bool g_breaks;
@@ -278,6 +289,27 @@ int read() {
     return b;
 }
 
+static uint32_t standardFor(uint32_t sampleHz, uint32_t bitQ8);
+static uint32_t g_hz;                       // of the block being read
+// Whether the speed goes over to a new estimate of the bit.
+//
+// While the characters come out right it stands, whatever the runs say.
+// Longer is two bits taken for one: a set begun afresh is asked after 24 runs,
+// and with two stop bits, or a parity, fewer than five of those may be a
+// single bit (up to v0.99). Shorter is an edge a little late: at 100 kS/s five
+// runs of 9 samples in place of 10.4 turned 9600 into 11111 for good (DSO-510,
+// v1.04; steady.py, STEADY_JIT). On another speed they stop coming out right.
+//
+// Before that, a standard speed is not left for an odd one less than a quarter
+// away, and an odd one is for a standard one.
+static __attribute__((noinline)) bool moves(uint32_t q) {       // in flash: no room in RAM
+    uint32_t d = q > g_bitQ8 ? q - g_bitQ8 : g_bitQ8 - q;
+    if (!d || (g_decided && g_chkBad < 2)) return false;
+    bool far = d * 8u > g_bitQ8;
+    if (isStandard(g_baud)) return far && (d * 4u > g_bitQ8 || standardFor(g_hz, q));
+    return far || standardFor(g_hz, q);
+}
+
 T232_RAM static void offerRun(uint32_t len) {
     if (len == 0 || len > 60000u) return;
     uint16_t v = (uint16_t)len;
@@ -293,8 +325,7 @@ T232_RAM static void offerRun(uint32_t len) {
         uint32_t bit = g_shortest[4];
         if (bit >= 2) {
             uint32_t q = (bit << 8) / g_div;
-            uint32_t d = q > g_bitQ8 ? q - g_bitQ8 : g_bitQ8 - q;
-            if (!g_locked || d * 8u > g_bitQ8) g_bitQ8 = q;
+            if (!g_locked || moves(q)) g_bitQ8 = q;
             g_locked  = true;
             g_assumed = false;
         }
@@ -512,6 +543,32 @@ static bool tryHarmonic(uint32_t lastRun) {
     return true;
 }
 
+// A line settled on 8N1 that changes to 7E1 or 7O1 at the same speed never
+// fails a frame: the parity is read as the top bit, and "The quick brown fox"
+// came out ".q.ic...row..fox" for as long as it was watched (2026-12-25). So
+// the shape is also changed when 32 characters in a row hold one parity over
+// their eight bits, some with the top one set and some without, six values
+// at least, and are text by their low seven (a binary frame sent over and
+// over, Modbus, may hold a parity by chance; it has zeros and low codes).
+// Nothing is learnt again, so nothing is lost; wrong, the errors that follow
+// throw it out as any other.
+__attribute__((noinline)) static void parityIn8(uint8_t v) {      // in flash: the RAM is full
+    uint8_t low = v & 0x7F, odd = (uint8_t)(__builtin_popcount(v) & 1);
+    if (low == 0 || low == 0x7F) { g_parRun = 0; return; }
+    if (!g_parRun || odd != g_parOdd) { g_parRun = g_parHigh = g_parCtl = 0; g_parSeen = 0; g_parOdd = odd; }
+    if (g_parRun == 64) return;             // held so long and not taken: not changed by more of the same
+    g_parRun++;
+    if (v & 0x80)   g_parHigh++;
+    if (low < 32)   g_parCtl++;
+    g_parSeen |= 1u << (v & 31);
+    if (g_parRun < 32 || g_parHigh < 4 || g_parRun - g_parHigh < 4 || g_parCtl * 4 > g_parRun
+        || __builtin_popcount(g_parSeen) < 6) return;
+    g_fmtIdx   = (uint8_t)((CAND[g_fmtIdx].stop == 2 ? 6 : 0) + odd);   // 7E1, 7O1, 7E2, 7O2
+    g_wantBits = candBits(CAND[g_fmtIdx]);
+    g_chkN = 0; g_chkBad = 0;
+    g_parRun = 0;
+}
+
 T232_RAM static void finishFrame() {
     if (!g_reviewing) g_framesAll++;
     if (!g_decided) {
@@ -680,7 +737,10 @@ T232_RAM static void finishFrame() {
                 g_byteVal[g_byteN] = (uint8_t)v;
                 g_byteN++;
             }
+            if (CAND[g_fmtIdx].data == 8 && !CAND[g_fmtIdx].par && !g_reviewing && !g_breaks
+                && (!g_fixedBaud || g_fixedLearn)) parityIn8((uint8_t)v);
         } else {
+            g_parRun = 0;
             // tell a bad stop bit from a bad parity, they mean different things
             const Cand& c = CAND[g_fmtIdx];
             uint8_t at = (uint8_t)(c.data + (c.par ? 1 : 0));
@@ -713,9 +773,14 @@ T232_RAM static bool looksLikeTraffic(const uint16_t* s, uint16_t n, uint16_t lo
     if (hi < lo) return false;
     uint16_t span = (uint16_t)(hi - lo);
     if (span < MIN_SPAN) return false;
-    if (g_inverted && g_zeroCross
-        && !((uint16_t)(lo + ZERO_MARGIN) < ADC_ZERO && hi > (uint16_t)(ADC_ZERO + ZERO_MARGIN)))
-        return false;
+    // A TTL line is never all below 0 V: that is an RS232 line at rest, -9 V
+    // with up to 1.9 V of noise off the adapter, and read as TTL it gave
+    // hundreds of characters nobody sent (DST-210, v1.00).
+    // RS232 must also go below 0 V, both ways across it.
+    if (g_zeroCross) {
+        const int32_t z = ADC_ZERO;
+        if (hi <= z + ZERO_MARGIN || (g_inverted && lo + ZERO_MARGIN >= z)) return false;
+    }
 
     uint16_t upper = (uint16_t)(hi - span / 3u);
     uint16_t lower = (uint16_t)(lo + span / 3u);
@@ -840,7 +905,7 @@ T232_RAM static void scan(const uint16_t* s, uint16_t n, bool learn, bool decode
 // gone by. So the speed is also taken early, from the second shortest run of
 // as few as eight, but only if that lands on a standard speed; the fuller
 // estimate in offerRun() takes over once there is enough to go on.
-T232_RAM static void earlyLock(uint32_t sampleHz) {
+static __attribute__((noinline)) void earlyLock(uint32_t sampleHz) {     // in flash: until the speed is known only
     if ((g_locked && !g_assumed) || g_runCount < 8) return;
     uint16_t bit = g_shortest[1];
     if (bit == 0xFFFF || bit < 2) return;
@@ -867,6 +932,7 @@ T232_RAM void feed(const uint16_t* s, uint16_t n, uint32_t sampleHz, uint16_t lo
     if (!s || n == 0) return;
     g_blkLo = lo;
     g_blkHi = hi;
+    g_hz = sampleHz;
 
     // The two levels are an envelope that is held, not an average of what
     // each block happens to contain. A line spends most of its time at rest,

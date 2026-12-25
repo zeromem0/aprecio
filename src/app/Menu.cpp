@@ -5,6 +5,7 @@
 #include "Keys.h"
 #include "Version.h"
 #include "Probe.h"
+#include "Link.h"
 
 namespace Menu {
 
@@ -207,6 +208,25 @@ static void drawBattery(Lcd& tft, bool force) {
 }
 #endif
 
+#if defined(LINK_UART3) && defined(FOOT_LEFT)
+// The Wi-Fi bridge's address in the place of "240 MHz ok", while it is on the
+// home network (a bad image check keeps its line).
+static char g_ipTxt[16] = "";
+static bool drawIp(Lcd& tft, bool force) {
+    const char* ip = image < 0 ? "" : Link::wifiIp();
+    if (!force && !strcmp(ip, g_ipTxt)) return false;
+    strcpy(g_ipTxt, ip);
+    tft.fillRect(FOOT_X, FOOT_Y + 12, LEFT_W - FOOT_X, 8, TH.menuBg);
+    if (*ip) {
+        tft.setTextSize(1);
+        tft.setTextColor(TH.text2, TH.menuBg);
+        tft.setCursor(FOOT_X, FOOT_Y + 12);
+        tft.print(ip);
+    }
+    return !*ip;                            // the line is empty: the clock goes back on it
+}
+#endif
+
 void draw(Lcd& tft) {
     g_pic = false;
     tft.fillScreen(TH.menuBg);
@@ -257,6 +277,10 @@ void draw(Lcd& tft) {
     tft.setTextWrap(true);
 #ifdef BATTERY
     drawBattery(tft, true);
+#endif
+#if defined(LINK_UART3) && defined(FOOT_LEFT)
+    if (*Link::wifiIp()) drawIp(tft, true);
+    else g_ipTxt[0] = 0;
 #endif
 }
 
@@ -428,6 +452,9 @@ int8_t poll(Lcd& tft) {
 
 #ifdef BATTERY
     drawBattery(tft, false);
+#endif
+#if defined(LINK_UART3) && defined(FOOT_LEFT)
+    if (!g_pic && drawIp(tft, false)) draw(tft);
 #endif
 
     int8_t was = g_sel;

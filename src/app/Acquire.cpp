@@ -147,11 +147,19 @@ T232_RAM const uint16_t* readyHalf(uint16_t& n, bool& overrun) {
     bool tc = (isr & DMA_ISR_TCIF7) != 0;
 
     n = BUF_LEN / 2;
-    if (tc) {
-        // The pointer has wrapped, so the upper half is settled. Both flags
-        // up means the lower half came and went without being read.
-        overrun = ht;
+    if (tc && ht) {
+        // Both up: a half at least went by unread, and one of the two is being
+        // written over right now. The other is taken, by where the DMA is. Up
+        // to v0.96 it was always the upper one: half the time a block torn in
+        // two, with an edge in it the line never had (a 1 kHz square wave
+        // "TTL 3.3V, not serial", 7 times of 92; "pulse 57 us").
+        overrun = true;
         DMA1->IFCR = DMA_IFCR_CTCIF7 | DMA_IFCR_CHTIF7;
+        return widen(DMA1_Channel7->CNDTR > BUF_LEN / 2 ? BUF_LEN / 2 : 0);
+    }
+    if (tc) {                           // the pointer has wrapped: the upper half is settled
+        overrun = false;
+        DMA1->IFCR = DMA_IFCR_CTCIF7;
         return widen(BUF_LEN / 2);
     }
     if (ht) {

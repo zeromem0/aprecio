@@ -51,8 +51,8 @@ extern uint8_t calOut;
 const char* calOutName(uint8_t i);
 
 // The signal generator (Gen.cpp, DAC1 = PA4): off, or a fixed wave of about
-// 0.1..3.0 V. Off is 0: a record kept by an older version has 0 there.
-enum { GEN_OFF, GEN_SINE, GEN_SQUARE, GEN_TRI, GEN_SINE50, NGEN };
+// 0.1..3.0 V, or a TTL test line at 9600 8N1. Off is 0: a record kept by an older version has 0 there.
+enum { GEN_OFF, GEN_SINE, GEN_SQUARE, GEN_TRI, GEN_SINE50, GEN_TTL, NGEN };
 extern uint8_t genOut;
 const char* genOutName(uint8_t i);
 

@@ -14,6 +14,8 @@
 #include "DisplayLarge.h"
 #include "DisplayChars.h"
 
+#include "Dallas.h"
+
 namespace Insp {
 
 // --- how it measures ----------------------------------------------------------
@@ -43,7 +45,7 @@ static const uint32_t OFFREST_MS    = 500;      // quiet away from the rest leve
 static const uint32_t FRAMES_MS     = 1000;     // a serial result: its frames judged over so long
 static const uint32_t HINT_MS       = 3000;
 
-enum { P_SETTLE, P_WIDE, P_LEVELS, P_EDGES, P_UART, P_DONE, P_TEACH };
+enum { P_SETTLE, P_WIDE, P_LEVELS, P_EDGES, P_PERIOD, P_UART, P_DONE, P_TEACH };
 static volatile uint8_t g_phase = P_DONE;
 static uint8_t  g_after;                        // the phase that follows P_SETTLE
 static uint32_t g_t0;                           // when the phase began
@@ -65,6 +67,7 @@ static uint16_t g_runs[RUNS_MAX];
 static uint16_t g_nRuns;
 static uint32_t g_carry;
 static bool     g_carryHigh, g_carryOk;
+static bool     g_levelOk;              // g_carryHigh holds: the level goes on past a block unread, the stretch does not
 
 // Hands-off: the window being gathered on a result (block()), read and
 // reset by step().
@@ -81,7 +84,7 @@ static void accReset() {
     g_lo = 0xFFFF; g_hi = 0;
     g_sum = g_n = g_high = g_edges = 0;
     g_minRun = 0xFFFFFFFFu;
-    g_carryOk = false;
+    g_carryOk = g_levelOk = false;
 }
 
 // --- what was found -------------------------------------------------------------
@@ -100,6 +103,9 @@ struct Feat {
     bool     periodic;          // every high and every low alike: a PWM
     uint32_t freqHz;            // ... its frequency
     uint16_t dutyPm;            // ... and high time, per mille
+    uint8_t  abovePct;          // ... share of it above the middle
+    uint8_t  midPct;            // ... share of it in the middle half of the swing (squareInWave())
+    bool     leans;             // ... and much longer that way up than down, or down than up
     bool     square;            // the few whole highs and lows that were caught are alike (freqHz, dutyPm set too)
     bool     clock;             // regular low pulses in bursts with long highs between: a clock like I2C SCL
     uint32_t clockHz;
@@ -119,6 +125,7 @@ struct Verdict {
     bool        retry;          // ... and if nothing reads, once more the other way up
     bool        zeroCross;      // ... and, inverted, must swing through zero (RS232)
     bool        lin;            // ... and it is LIN: breaks, frames, checksums
+    bool        wire1;          // 1-Wire: the sensors heard on it (Dallas.h)
 };
 
 static Feat    g_f;
@@ -211,8 +218,8 @@ const Found& found() { return g_found; }
 typedef bool (*Detector)(const Feat& f, Verdict& v);
 
 static void printFreq(char* out, uint8_t size, const char* what, uint32_t hz) {
-    if (hz >= 1000000)   snprintf(out, size, "%s %lu.%lu MHz", what, (unsigned long)(hz / 1000000), (unsigned long)(hz / 100000 % 10));
-    else if (hz >= 1000) snprintf(out, size, "%s %lu.%lu kHz", what, (unsigned long)(hz / 1000), (unsigned long)(hz / 100 % 10));
+    if (hz >= 999950)    { hz += 50000; snprintf(out, size, "%s %lu.%lu MHz", what, (unsigned long)(hz / 1000000), (unsigned long)(hz / 100000 % 10)); }
+    else if (hz >= 1000) { hz += 50; snprintf(out, size, "%s %lu.%lu kHz", what, (unsigned long)(hz / 1000), (unsigned long)(hz / 100 % 10)); }
     else                 snprintf(out, size, "%s %lu Hz", what, (unsigned long)hz);
 }
 
@@ -256,13 +263,26 @@ static bool steadyLevel(const Feat& f, Verdict& v) {
     return true;
 }
 
-// Every high alike and every low alike, at whatever levels.
+// Every high alike and every low alike, at whatever levels. A PWM only if it
+// jumps between its two levels: told by the share of the time spent in the
+// middle half of the swing (squareInWave()), next to nothing for a square, a
+// third for a sine, half for a triangle. The ends are not looked at: a square
+// may overshoot them.
 static void namePwm(const Feat& f, Verdict& v) {
-    printFreq(v.name, sizeof(v.name), "PWM", f.freqHz);
+    const char* what = "PWM";
+    if (f.midPct >= 18) {
+        bool even = f.dutyPm >= 440 && f.dutyPm <= 560;
+        what = even && f.midPct >= 27 && f.midPct <= 40 ? "sine"
+             : f.midPct >= 43 && f.midPct <= 57 ? (f.leans ? "sawtooth" : even ? "triangle" : "wave") : "wave";
+    }
+    printFreq(v.name, sizeof(v.name), what, f.freqHz);
     char lo[10], hi[10];
     printMv(lo, sizeof(lo), f.loMv);
     printMv(hi, sizeof(hi), f.hiMv);
-    snprintf(v.info, sizeof(v.info), "duty %u.%u%%  %s/%sV", f.dutyPm / 10, f.dutyPm % 10, lo, hi);
+    if (what[0] == 'P') { snprintf(v.info, sizeof(v.info), "duty %u.%u%%  %s/%sV", f.dutyPm / 10, f.dutyPm % 10, lo, hi); return; }
+    char pp[10];
+    printMv(pp, sizeof(pp), f.hiMv - f.loMv);
+    snprintf(v.info, sizeof(v.info), "%s Vpp  %s/%sV", pp, lo, hi);
 }
 
 static bool pwm(const Feat& f, Verdict& v) {
@@ -481,7 +501,7 @@ static void linByte(int c) {
 
 static void clearVerdict(Verdict& v) {
     v.name[0] = 0; v.info[0] = 0; v.note = "";
-    v.showLevel = false; v.uart = false; v.inverted = false; v.retry = false; v.zeroCross = true; v.lin = false;
+    v.showLevel = false; v.uart = false; v.inverted = false; v.retry = false; v.zeroCross = true; v.lin = false; v.wire1 = false;
 }
 
 static void classify() {
@@ -686,6 +706,9 @@ static bool squareInWave(Feat& f) {
         if (v < lo) lo = v;
         if (v > hi) hi = v;
     }
+    // the middle half of the swing: how many samples, on the way up and down
+    const uint16_t q1 = (uint16_t)(lo + (hi - lo) / 4), q3 = (uint16_t)(hi - (hi - lo) / 4);
+    uint32_t inMid[2] = { 0, 0 }, above = 0;
     uint32_t sum[2] = { 0, 0 }, cnt[2] = { 0, 0 }, mn[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu }, mx[2] = { 0, 0 };
     if (n && hi > lo) {
         uint16_t mid = (uint16_t)((lo + hi) / 2), hy = (uint16_t)((hi - lo) / 6);
@@ -693,6 +716,8 @@ static bool squareInWave(Feat& f) {
         uint32_t run = 0;
         for (uint16_t i = 1; i < n; i++) {
             uint16_t v = g_wave[i] & 0x0FFF;
+            if (v > mid) above++;
+            if (v > q1 && v < q3) inMid[high]++;
             bool flip = high ? v < mid - hy : v > mid + hy;
             if (!flip) { run++; continue; }
             if (whole) {
@@ -712,8 +737,11 @@ static bool squareInWave(Feat& f) {
     for (uint8_t k = 0; k < 2; k++)
         if (cnt[k] < 3 || mx[k] * 10u > mn[k] * 11u + 10u) return false;
     uint64_t per = (uint64_t)sum[1] * cnt[0] + (uint64_t)sum[0] * cnt[1];       // a period, times both counts
-    f.freqHz = (uint32_t)((uint64_t)hz * cnt[0] * cnt[1] / per);
+    f.freqHz = (uint32_t)(((uint64_t)hz * cnt[0] * cnt[1] + per / 2) / per);
     f.dutyPm = (uint16_t)((uint64_t)sum[1] * cnt[0] * 1000u / per);
+    f.abovePct = (uint8_t)(above * 100u / n);
+    f.midPct = (uint8_t)((inMid[0] + inMid[1]) * 100u / n);
+    f.leans = inMid[0] > 2 * inMid[1] || inMid[1] > 2 * inMid[0];
     return true;
 }
 
@@ -733,6 +761,7 @@ T232_RAM static void monAcc(const uint16_t* s, uint16_t n) {
 T232_RAM void block(const uint16_t* s, uint16_t n, bool overrun) {
     uint8_t ph = g_phase;
     if (ph == P_DONE && g_mon) monAcc(s, n);
+    if (ph == P_UART || ph == P_EDGES || ph == P_PERIOD || (ph == P_DONE && !g_found.uart)) Dallas::feed(s, n, overrun);
     if (ph == P_UART || (ph == P_DONE && g_found.uart)) {
         if (overrun) Rs232::noteOverrun();
         Rs232::feed(s, n, Acq::sampleRate());
@@ -740,7 +769,7 @@ T232_RAM void block(const uint16_t* s, uint16_t n, bool overrun) {
         return;
     }
     if (ph == P_TEACH) { capTake(s, n); return; }
-    if (ph == P_LEVELS || ph == P_EDGES || ph == P_DONE) keep(s, n);
+    if (ph == P_LEVELS || ph == P_EDGES || ph == P_PERIOD || ph == P_DONE) keep(s, n);
     if (ph == P_WIDE || ph == P_LEVELS) {
         uint16_t lo = g_lo, hi = g_hi;
         uint32_t sum = 0;
@@ -760,11 +789,14 @@ T232_RAM void block(const uint16_t* s, uint16_t n, bool overrun) {
         // unread.
         const uint16_t up = (uint16_t)(g_thr + g_hyst), down = (uint16_t)(g_thr - g_hyst);
         bool     cont  = g_carryOk && !overrun;
-        bool     high  = cont ? g_carryHigh : (s[0] & 0x0FFF) > g_thr;
+        // The level is kept from block to block even when the stretch is not:
+        // a slow line takes longer than a block to cross the hysteresis, and
+        // a 50 Hz sine of 2.7 V showed no edge at all ("DC, steady").
+        bool     high  = g_levelOk ? g_carryHigh : (s[0] & 0x0FFF) > g_thr;
         bool     whole = cont;
         uint32_t run = cont ? g_carry : 0, minRun = g_minRun, high_n = 0, edges = 0;
         uint16_t nr = g_nRuns;
-        for (uint16_t i = cont ? 0 : 1; i < n; i++) {
+        for (uint16_t i = cont || g_levelOk ? 0 : 1; i < n; i++) {
             uint16_t v = s[i] & 0x0FFF;
             if (v > g_thr) high_n++;
             bool flip = high ? v < down : v > up;
@@ -773,12 +805,16 @@ T232_RAM void block(const uint16_t* s, uint16_t n, bool overrun) {
                 if (run + 1 < minRun) minRun = run + 1;
                 if (nr < RUNS_MAX) g_runs[nr++] = (uint16_t)((run + 1 > 0x7FFF ? 0x7FFF : run + 1) | (high ? 0x8000 : 0));
             }
-            whole = true;
+            // The level had changed while blocks went by unread: an edge, but
+            // not one seen, and what follows it is cut at its start. Taken for
+            // whole it was a pulse of 14 us on a 1 kHz square wave, which was
+            // then "TTL 3.3V, not serial", 3 times of 65 (v0.95).
+            whole = cont || i > 0;
             run = 0;
             high = !high;
             edges++;
         }
-        g_carry = run; g_carryHigh = high; g_carryOk = whole;   // a stretch cut at its start is not carried
+        g_carry = run; g_carryHigh = high; g_levelOk = true; g_carryOk = whole;   // a stretch cut at its start is not carried
         g_nRuns = nr;
         g_minRun = minRun; g_high += high_n; g_edges += edges; g_n += n;
     }
@@ -1023,6 +1059,30 @@ static void drawWave(Lcd& tft) {
     g_waveBusy = false;
 }
 
+// The ROM code of the first sensor on a 1-Wire line, as its label has it.
+static void printRom(Lcd& tft) {
+    Dallas::Dev d = Dallas::dev(0);
+    if (!Dallas::count() || !d.hasRom) return;
+    tft.print("ROM");
+    char b[4];
+    for (uint8_t i = 0; i < 8; i++) { snprintf(b, sizeof(b), " %02X", d.rom[i]); tft.print(b); }
+    if (Dallas::count() > 1) { tft.print("  +"); tft.print((int)(Dallas::count() - 1)); }
+}
+
+// The two lines under the name on a 1-Wire line: the temperatures, a ring for
+// the degree sign (the font has none), and the word more.
+static void drawWire1(Lcd& tft) {
+    Din::Text t(tft, Din::SMALL, 8, SCORE_Y);
+    t.color(TH.trace, TH.bg);
+    for (const char* c = g_v.info; *c; c++) {
+        if (*c == ' ' && c[1] == 'C') { tft.drawCircle((int16_t)(t.x() + 5), SCORE_Y + 2, 2, TH.trace); t.at((int16_t)(t.x() + 10), SCORE_Y); }
+        else t.print(*c);
+    }
+    t.at(8, NOTE_Y);
+    t.color(TH.text2, TH.bg);
+    t.print(g_v.note);
+}
+
 static void drawResult(Lcd& tft) {
     g_shown = true;
     tft.fillScreen(TH.bg);
@@ -1058,6 +1118,8 @@ static void drawResult(Lcd& tft) {
         }
         if (g_v.lin && g_v.info[0]) { t.at(8, NOTE_Y); t.color(TH.text2, TH.bg); t.print(g_v.info); }  // the version is on the line above
         else if (g_v.note[0]) { t.at(8, NOTE_Y); t.color(TH.text2, TH.bg); t.print(g_v.note); }
+    } else if (g_v.wire1) {
+        drawWire1(tft);
     } else {
         if (g_v.info[0]) {
             t.color(TH.trace, TH.bg);
@@ -1084,7 +1146,8 @@ static void drawResult(Lcd& tft) {
         tft.print("beyond +-50V: clipped   ");
         tft.setTextColor(TH.text2, TH.bg);
     }
-    if (g_f.active) {
+    if (g_v.wire1) printRom(tft);
+    else if (g_f.active) {
         tft.print("edges "); tft.print(g_f.edgesPerS); tft.print("/s  ");
         tft.print(g_f.highPct); tft.print("% high  pulse ");
         if (g_f.minRunNs) {
@@ -1123,6 +1186,7 @@ static void begin(Lcd& tft, bool full = false) {
     g_f = Feat();
     waveReset();
     mbReset();
+    Dallas::begin();
     g_teach = 0;
     g_found = Found();
     g_rxN = 0;
@@ -1142,8 +1206,11 @@ static void begin(Lcd& tft, bool full = false) {
     settleThen(P_WIDE);
 }
 
+static bool g_okWait;                       // OK pressed before the result: the tester, once it is up
+
 void enter(Lcd& tft, Source src) {
     Keys::sync();
+    g_okWait = false;
     g_src = src;
     g_shown = false;
     linesClear();
@@ -1171,7 +1238,7 @@ uint32_t results() { return g_results; }
 static void linkResult() {
     char buf[400];
     Link::Json j(buf, sizeof(buf));
-    const char* cls = g_v.showLevel ? "level" : g_v.lin ? "lin" : g_found.uart ? "uart"
+    const char* cls = g_v.showLevel ? "level" : g_v.wire1 ? "onewire" : g_v.lin ? "lin" : g_found.uart ? "uart"
                     : !strncmp(g_v.name, "PWM", 3) ? "pwm" : !strncmp(g_v.name, "CAN", 3) ? "can"
                     : !strncmp(g_v.name, "I2C SCL", 7) ? "clock" : "other";
     j.str("t", "insp").str("class", cls).str("name", g_v.name);
@@ -1195,6 +1262,16 @@ static void linkResult() {
         j.num("bitrate", (int32_t)(std ? std : rate))
          .num("recessiveMv", g_f.restHigh ? g_f.hiMv : g_f.loMv).num("dominantMv", g_f.restHigh ? g_f.loMv : g_f.hiMv);
     }
+    if (g_v.wire1) {
+        j.num("sensors", Dallas::count());
+        Dallas::Dev d = Dallas::dev(0);
+        if (Dallas::count() && d.hasRom) {
+            char b[17];
+            for (uint8_t i = 0; i < 8; i++) snprintf(b + 2 * i, 3, "%02X", d.rom[i]);
+            j.str("rom", b);
+        }
+        if (Dallas::count() && d.hasT) j.num("milliC", (int32_t)d.t16 * 125 / 2);
+    }
     if (g_v.info[0]) j.str("info", g_v.info);
     if (g_v.note && g_v.note[0]) j.str("note", g_v.note);
     j.num("loMv", g_f.loMv).num("hiMv", g_f.hiMv).num("meanMv", g_f.meanMv).num("range", g_f.range)
@@ -1204,10 +1281,21 @@ static void linkResult() {
     Link::result(j.done());
 }
 
+static void wireListen();
+
 static void finish(Lcd& tft) {
     g_results++;
     if (readUart()) g_linesKeep = g_linesN;
     else            linesCut(g_linesKeep);
+    if (!g_f.active && !g_found.uart && Acq::sampleRate() > Acq::IRQ_MAX_HZ) {
+        // a quiet line: every sample from here on, for a 1-Wire bus read once in a while
+        Acq::pause();
+        g_phase = P_SETTLE;
+        Acq::setSampleRate(Acq::IRQ_MAX_HZ);
+        Acq::discard();
+        wireListen();
+        Acq::resume();
+    }
     g_phase = P_DONE;
     drawResult(tft);
     linkResult();
@@ -1243,6 +1331,113 @@ static bool framesChanged() {
         if (d * 20 > b) return true;        // past 5 %
     }
     return false;
+}
+
+// The frame changed on the running line and the decoder followed it by
+// itself: said on the screen and to the page, the reading going on. The same
+// new frame twice, a second apart (a second stop bit is told from the gaps,
+// and may come and go). True if the result has to be shown again.
+static bool frameFollowed() {
+    static uint32_t ms;
+    static uint8_t  d; static char p; static uint8_t s;
+    if (!g_found.uart || !g_found.baud || g_v.lin || millis() - ms < 1000) return false;
+    ms = millis();
+    Rs232::Format f = Rs232::format();
+    if (!f.decided || (f.dataBits == g_found.dataBits && f.parity == g_found.parity && f.stopBits == g_found.stopBits)) {
+        d = 0;
+        return false;
+    }
+    bool same = f.dataBits == d && f.parity == p && f.stopBits == s;
+    d = f.dataBits; p = f.parity; s = f.stopBits;
+    if (!same) return false;
+    g_found.dataBits = d; g_found.parity = p; g_found.stopBits = s;
+    d = 0;
+    return true;
+}
+
+// --- 1-Wire ---------------------------------------------------------------------------
+// Listened for (Dallas.cpp) beside whatever else is being tried, on a line that
+// rests at 3.3 V or 5 V: its sensors may be read once in many seconds, and a
+// serial line must not wait on it.
+static void wireListen() {
+    bool logic = g_f.hiMv >= 2600 && g_f.hiMv <= 5600 && g_f.loMv > -800;
+    uint16_t zero = Frontend::zeroCounts();
+    Dallas::listen(logic ? Acq::sampleRate() : 0, zero, (uint16_t)(zero + (int32_t)g_f.hiMv * (int32_t)Frontend::countsPerVolt() / 1000));
+}
+
+static uint32_t g_wireNews, g_wireMs;
+static uint8_t  g_wireWait;                     // windows let by while a transaction runs
+
+static void wireWords() {
+    static char note[36];
+    clearVerdict(g_v);
+    g_v.wire1 = true;
+    uint8_t n = Dallas::count(), at = 0;
+    Dallas::Dev d0 = Dallas::dev(0);
+    const char* fam = n ? Dallas::family(d0) : nullptr;
+    snprintf(g_v.name, sizeof(g_v.name), fam ? "1-Wire %s" : "1-Wire", fam);
+    bool hot = false;
+    for (uint8_t i = 0; i < n; i++) {
+        Dallas::Dev d = Dallas::dev(i);
+        if (!d.hasT) continue;
+        int32_t t = d.t16, a = t < 0 ? -t : t;
+        a = (a * 10 + 8) / 16;                  // tenths
+        int k = snprintf(g_v.info + at, sizeof(g_v.info) - at, "%s%s%ld.%ld C", at ? "  " : "", t < 0 && a ? "-" : "", (long)(a / 10), (long)(a % 10));
+        if (k < 0 || at + k >= (int)sizeof(g_v.info)) { g_v.info[at] = 0; break; }
+        at = (uint8_t)(at + k);
+        if (d.t16 == 85 * 16) hot = true;
+    }
+    // 85 degrees is also what a sensor says before its first conversion
+    if (hot)        strcpy(note, "85.0: or no conversion yet");
+    else if (n > 1) snprintf(note, sizeof(note), "%u%s sensors", n, n == 4 ? " or more" : "");
+    else            strcpy(note, at ? "read off the wire, CRC holds" : n && d0.hasRom && d0.rom[0] == 0x01 ? "a key: a number, no temperature"
+                               : n ? "its temperature not read yet" : "resets and commands");
+    g_v.note = note;
+}
+
+static void sayWire1(Lcd& tft) {
+    Acq::pause();
+    bool uart = g_found.uart;
+    g_phase = P_SETTLE;                         // block() hands nothing on while this changes
+    g_found = Found();
+    if (Acq::sampleRate() > Acq::IRQ_MAX_HZ) {  // every sample from here on, whatever the screen does
+        Acq::setSampleRate(Acq::IRQ_MAX_HZ);
+        Acq::discard();
+    }
+    Acq::resume();
+    if (uart) while (Rs232::read() >= 0) {}
+    g_rxN = 0; g_rx[0] = 0;
+    if (!g_f.active) {                          // found from rest: the levels were the rest's alone
+        g_f.active = true;
+        g_f.loMv = toMv(Dallas::lowest());
+    }
+    g_f.restHigh = true;                        // not worked out yet if the edges were still being counted
+    wireListen();
+    g_wireNews = Dallas::news();
+    g_wireMs = millis();
+    wireWords();
+    finish(tft);
+}
+
+// A new temperature or another sensor, on the result: its lines alone.
+static void wireLive(Lcd& tft) {
+    uint32_t now = millis();
+    if (Dallas::news() == g_wireNews || now - g_wireMs < 500) return;
+    g_wireNews = Dallas::news();
+    g_wireMs = now;
+    Verdict was = g_v;
+    char wasNote[36];
+    strncpy(wasNote, g_v.note, sizeof(wasNote) - 1); wasNote[sizeof(wasNote) - 1] = 0;
+    wireWords();
+    linkResult();
+    if (strcmp(was.name, g_v.name)) { drawResult(tft); return; }
+    if (!strcmp(was.info, g_v.info) && !strcmp(wasNote, g_v.note)) return;
+    tft.fillRect(0, SCORE_Y - 2, 320, WAVE_Y - SCORE_Y + 1, TH.bg);
+    drawWire1(tft);
+    tft.setTextSize(1);
+    tft.setTextColor(TH.text2, TH.bg);
+    tft.setCursor(8, DET_Y + 12);
+    printRom(tft);
 }
 
 // The shortest pulse of the line, as measured before it is read. Not on a
@@ -1300,6 +1495,7 @@ static void startUart(Lcd& tft) {
     g_found.uart = true;
     g_found.inverted = g_v.inverted;
     g_found.rateHz = Acq::sampleRate();
+    wireListen();
     g_traffic = false;
     g_waitT0 = millis();
     if (g_idleWait) drawWaiting(tft);
@@ -1334,7 +1530,77 @@ static void finishSteady(Lcd& tft) {
     finish(tft);
 }
 
-static void startUart(Lcd& tft);
+// Before a line is read as serial: is it the same thing over and over? A
+// block in one piece, some seventeen periods long by the edges counted, shows it
+// whatever went by unread before (timing() needs whole stretches, and at 1 kHz
+// or under few are). Without it a square wave was read as serial and gave
+// characters: the 1 kHz calibration output "TTL 9600 7E1" with "p" (v0.50),
+// 480 Hz "4800 7O1" (test/host/shapes.py). True if the look was begun; it ends
+// in periodDone().
+static const uint32_t SHAPE_MAX_HZ = 100000;    // past it too few samples a period to tell a shape
+static uint32_t g_perHz2;                        // the lower guess, tried if the first shows nothing; 0 none
+static void periodLook(uint32_t hz);
+// The edges counted over the samples seen are too many when blocks go by
+// unread (a slow line's edge in one is still counted), over the time gone by
+// too few: `ms` of it.
+static bool periodStart(uint32_t ms) {
+    if (!g_f.active || g_f.clock || g_v.lin || !strncmp(g_v.name, "CAN", 3) || g_f.hiMv < -3000) return false;
+    uint32_t hz = g_f.periodic ? g_f.freqHz : g_f.edgesPerS / 2;
+    if (!hz || hz > SHAPE_MAX_HZ) return false;
+    // a stretch far shorter than the edges are apart: messages with rests between
+    if (!g_f.periodic && (uint64_t)g_f.minRunNs * hz && (uint64_t)g_f.minRunNs * hz * 25 < 1000000000u) return false;
+    uint32_t slow = ms ? g_f.edges * 500u / ms : 0;
+    g_perHz2 = !g_f.periodic && slow && slow * 3 < hz * 2 ? slow : 0;
+    periodLook(hz);
+    return true;
+}
+
+static void periodLook(uint32_t hz) {
+    uint32_t rate = hz * 60;
+    if (rate < 3000) rate = 3000;
+    if (rate > MEASURE_HZ) rate = MEASURE_HZ;
+    Acq::pause();
+    g_phase = P_SETTLE;
+    Acq::setSampleRate(rate);
+    Acq::discard();
+    g_waveN = 0; g_waveSpan = 0;
+    wireListen();
+    Acq::resume();
+    startPhase(P_PERIOD);
+}
+
+// The picture holds a wave that repeats, and the line is high as much of the
+// time as the wave is: no rests between, as messages have.
+static bool repeats() {
+    Feat f = g_f;
+    if (!g_waveN || !squareInWave(f)) return false;
+    int32_t d = (int32_t)f.abovePct - g_f.highPct;      // not the duty: that has the hysteresis in it, half of it on a sawtooth
+    if (d > 10 || d < -10) return false;
+    g_f = f;
+    return true;
+}
+
+static void sayPeriodic(Lcd& tft) {
+    clearVerdict(g_v);
+    namePwm(g_f, g_v);
+    g_found.baud = 0;
+    g_found.uart = false;
+    finish(tft);
+}
+
+static void periodDone(Lcd& tft, uint32_t dt) {
+    if (repeats()) { sayPeriodic(tft); return; }
+    if (dt < 30 + 4u * 1000u * (Acq::BUF_LEN / 2) / Acq::sampleRate()) return;
+    if (g_perHz2) { uint32_t hz = g_perHz2; g_perHz2 = 0; periodLook(hz); return; }
+    if (g_v.uart) { startUart(tft); return; }
+    Acq::pause();
+    g_phase = P_SETTLE;
+    Acq::setSampleRate(MEASURE_HZ);
+    Acq::discard();
+    wireListen();
+    Acq::resume();
+    finishSteady(tft);
+}
 
 static void finishUart(Lcd& tft) {
     Rs232::Stats  st = Rs232::stats();
@@ -1405,14 +1671,13 @@ static void finishUart(Lcd& tft) {
     // twice its frequency (the 1 kHz calibration output was "2000 baud 7E1
     // 100%", 2026-11-07).
     bool odd = g_found.baud && !Rs232::isStandard(g_found.baud);
-    if (odd && (g_f.square || squareInWave(g_f))) {
-        namePwm(g_f, g_v);
-        g_v.note = "";
-        g_v.uart = false;
-        g_found.baud = 0;
-        g_found.uart = false;
-        finish(tft);
-        return;
+    if (odd && (squareInWave(g_f) || g_f.square)) { sayPeriodic(tft); return; }
+    // At a standard speed too, if it is one character over and over on a wave
+    // that repeats without a rest.
+    if (g_found.baud && g_rxN >= 8) {
+        uint8_t k = 1;
+        while (k < g_rxN && g_rx[k] == g_rx[0]) k++;
+        if (k == g_rxN && repeats()) { sayPeriodic(tft); return; }
     }
     if (odd) g_score = 0;                       // learnt again like any bad reading, then not serial
     // A good line read badly once in a while: learning that starts in the
@@ -1479,6 +1744,11 @@ static bool changed(bool& activity) {
 
 static void step(Lcd& tft) {
     uint32_t now = millis(), dt = now - g_t0;
+    if (Dallas::found() && !g_v.wire1 && !g_teach
+        && (g_phase == P_EDGES || g_phase == P_PERIOD || g_phase == P_UART || (g_phase == P_DONE && !g_found.uart))) {
+        sayWire1(tft);
+        return;
+    }
     switch (g_phase) {
         case P_SETTLE:
             if (dt >= SETTLE_MS) startPhase(g_after);
@@ -1524,6 +1794,7 @@ static void step(Lcd& tft) {
                 g_thr  = (uint16_t)((lo + hi) / 2);
                 g_hyst = (uint16_t)(span / 6 > 48 ? span / 6 : 48);
                 g_f.active = span >= need;
+                wireListen();
                 if (quick) { classify(); finishSteady(tft); break; }
                 startPhase(P_EDGES);
             }
@@ -1544,9 +1815,13 @@ static void step(Lcd& tft) {
                 timing(g_f);
                 Acq::resume();
                 classify();
+                if (periodStart(dt)) break;
                 if (g_v.uart) startUart(tft);
                 else finishSteady(tft);
             }
+            break;
+        case P_PERIOD:
+            periodDone(tft, dt);
             break;
         case P_UART: {
             Rs232::Format fm = Rs232::format();
@@ -1606,11 +1881,20 @@ static void step(Lcd& tft) {
         }
         case P_DONE:
             if (!g_mon || g_teach) break;
+            if (g_v.wire1) wireLive(tft);
+            // a 1-Wire transaction on a line that was quiet: heard to its end first
+            if (!g_found.uart && !g_v.wire1 && Dallas::busy() && now - g_monMs >= MON_MS && g_wireWait < 3) {
+                g_wireWait++;
+                g_monMs = now - MON_MS / 2;
+                break;
+            }
             if (now - g_monMs >= MON_MS) {
                 g_monMs = now;
+                g_wireWait = 0;
                 bool activity;
                 if (changed(activity)) { begin(tft, activity); break; }
                 if (framesChanged()) { begin(tft, true); break; }
+                if (frameFollowed()) { drawResult(tft); linkResult(); }
             }
             // details offered where AUTO has some: the explanations, and the tester's
             // view of one character
@@ -2167,7 +2451,7 @@ static void takeRx(Lcd& tft) {
         if (g_phase == P_DONE) Link::rx((uint8_t)c, "insp");      // once the result is up: before, the frame may be guessed wrong
         any = true;
     }
-    if (any) g_rxMs = millis() | 1;
+    if (any) g_rxMs = (millis() - 1) | 1;
     if (!g_v.lin) g_rx[g_rxN] = 0;
     mbIdle();
     if (any && g_phase == P_DONE && !g_teach && millis() - g_drawMs >= 300) { drawRx(tft); g_drawMs = millis(); }
@@ -2241,11 +2525,20 @@ uint8_t poll(Lcd& tft) {
     // OK: the tester, whatever is on the screen (v0.19: a line that talks now
     // and then is seldom on a serial result when a hand is free). With nothing found, on AUTO, at the fastest rate (the
     // tester comes down by itself), the way up taken from where it rests.
-    if (ok == Keys::SHORT && !g_teach && !Config::demo) {
+    // Before the line is measured, OK waits for the result (a second OK does
+    // not): handed over at once an RS232 line went as TTL, read upside down,
+    // rubbish under the right speed and a sure "8N1" (up to v1.05).
+    if (ok == Keys::SHORT && !g_teach && !Config::demo && !watching() && !g_okWait) {
+        g_okWait = true;
+        bar(tft, "then the tester");
+        return STAY;
+    }
+    if ((ok == Keys::SHORT || (g_okWait && watching())) && !g_teach && !Config::demo) {
+        g_okWait = false;
         if (!readUart()) {
             g_found.uart = false;
             g_found.baud = 0;
-            g_found.inverted = g_v.uart ? g_v.inverted : g_f.meanMv < 0;
+            g_found.inverted = g_v.uart ? g_v.inverted : g_f.loMv < -2000;     // RS232 goes below; the mean of a busy line may not
             g_found.rateHz = UART_RATES[sizeof(UART_RATES) / sizeof(UART_RATES[0]) - 1];
         }
         return TESTER;
